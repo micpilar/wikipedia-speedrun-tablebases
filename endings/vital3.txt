@@ -1,0 +1,1004 @@
+Hammurabi
+Ramesses II
+Cyrus the Great
+Alexander the Great
+Ashoka
+Qin Shi Huang
+Julius Caesar
+Cleopatra
+Augustus
+Charlemagne
+Genghis Khan
+Mansa Musa
+Timur
+Suleiman the Magnificent
+Akbar
+Elizabeth I
+Catherine the Great
+George Washington
+Napoleon
+Simón Bolívar
+Abraham Lincoln
+Mahatma Gandhi
+Joseph Stalin
+Adolf Hitler
+Mao Zedong
+Nelson Mandela
+Christopher Columbus
+Leonardo da Vinci
+Michelangelo
+Rembrandt
+Hokusai
+Vincent van Gogh
+Pablo Picasso
+Confucius
+Laozi
+Socrates
+Plato
+Aristotle
+Cicero
+Ibn Khaldun
+Niccolò Machiavelli
+René Descartes
+John Locke
+Adam Smith
+Immanuel Kant
+Mary Wollstonecraft
+Karl Marx
+Sigmund Freud
+Homer
+Virgil
+Li Bai
+Murasaki Shikibu
+Rumi
+Dante Alighieri
+Miguel de Cervantes
+William Shakespeare
+Leo Tolstoy
+Rabindranath Tagore
+Johann Sebastian Bach
+Wolfgang Amadeus Mozart
+Ludwig van Beethoven
+Louis Armstrong
+The Beatles
+Michael Jackson
+Charlie Chaplin
+Walt Disney
+Hippocrates
+Avicenna
+Shen Kuo
+Johannes Gutenberg
+Nicolaus Copernicus
+Galileo Galilei
+Isaac Newton
+Antoine Lavoisier
+Michael Faraday
+Charles Darwin
+Florence Nightingale
+Louis Pasteur
+James Clerk Maxwell
+Dmitri Mendeleev
+Thomas Edison
+Marie Curie
+Albert Einstein
+Euclid
+Archimedes
+Al-Khwarizmi
+Leonhard Euler
+Carl Friedrich Gauss
+Alan Turing
+The Buddha
+Jesus
+Muhammad
+Ali
+Adi Shankara
+Martin Luther
+Henry Ford
+History
+Human history
+Civilization
+Archaeology
+History of Africa
+History of Asia
+History of Europe
+History of North America
+History of South America
+History of science
+History of art
+History of agriculture
+History of architecture
+History of literature
+History of mathematics
+History of medicine
+History of music
+History of philosophy
+History of religion
+History of technology
+Military history
+Prehistory
+Stone Age
+Neolithic Revolution
+Ancient history
+Bronze Age
+Ancient Egypt
+Indus Valley Civilisation
+Mesopotamia
+Sumer
+Phoenicia
+Classical antiquity
+Iron Age
+Ancient Greece
+Ancient Rome
+Achaemenid Empire
+Gupta Empire
+Han dynasty
+Silk Road
+Pre-Columbian era
+Andean civilizations
+Mesoamerica
+Maya civilization
+Post-classical history
+Aztecs
+Inca Empire
+Islamic Golden Age
+Mali Empire
+Middle Ages
+Black Death
+Byzantine Empire
+Crusades
+Holy Roman Empire
+Viking Age
+Mongol Empire
+Ottoman Empire
+Tang dynasty
+Early modern period
+Renaissance
+Age of Discovery
+European colonization of the Americas
+Spanish Empire
+Reformation
+Mughal Empire
+Scientific Revolution
+Age of Enlightenment
+British Empire
+American Revolution
+Modern era
+French Revolution
+Industrial Revolution
+Scramble for Africa
+World War I
+Soviet Union
+Great Depression
+World War II
+Decolonization
+Cold War
+Information Age
+Globalization
+Geography
+Continent
+Africa
+Sub-Saharan Africa
+Antarctica
+Asia
+East Asia
+South Asia
+Southeast Asia
+Europe
+North America
+Caribbean
+Central America
+South America
+Geographical regions
+Arctic
+Middle East
+Oceania
+Polynesia
+Country
+Algeria
+Democratic Republic of the Congo
+Egypt
+Ethiopia
+Kenya
+Morocco
+Nigeria
+South Africa
+Tanzania
+China
+Japan
+South Korea
+Bangladesh
+India
+Pakistan
+Indonesia
+Malaysia
+Myanmar
+Philippines
+Thailand
+Vietnam
+Iran
+Israel
+Saudi Arabia
+Turkey
+France
+Germany
+Italy
+Poland
+Russia
+Spain
+United Kingdom
+Canada
+Mexico
+United States
+Australia
+Argentina
+Brazil
+Colombia
+Land
+Desert
+Sahara
+Forest
+Amazon rainforest
+Grassland
+Island
+Java
+Mountain
+Andes
+Himalayas
+Rocky Mountains
+Sea
+Ocean
+Arctic Ocean
+Atlantic Ocean
+Mediterranean Sea
+Indian Ocean
+Pacific Ocean
+Lake
+Caspian Sea
+River
+Amazon River
+Ganges
+Mississippi River
+Nile
+Yangtze
+Human settlement
+City
+Town
+Urbanization
+Village
+Cairo
+Lagos
+Beijing
+Hong Kong
+Tokyo
+Bangkok
+Jakarta
+Singapore
+Delhi
+Mumbai
+West Asia
+Istanbul
+Jerusalem
+Mecca
+London
+Moscow
+Paris
+Rome
+Mexico City
+New York City
+São Paulo
+The arts
+Art
+Fashion
+Museum
+Abstract art
+Modernism
+Realism (arts)
+Romanticism
+Architecture
+Literature
+Narrative
+Fiction
+Novel
+Short story
+Non-fiction
+Poetry
+Music
+Musical instrument
+Orchestra
+Rhythm
+Singing
+Musical genres
+Classical music
+Folk music
+Jazz
+Pop music
+Rock music
+Performing arts
+Dance
+Theatre
+Visual arts
+Animation
+Calligraphy
+Comics
+Design
+Drawing
+Film
+Painting
+Photography
+Pottery
+Sculpture
+Clothing
+Home
+Furniture
+Jewellery
+Family
+Marriage
+Parenting
+Friendship
+Infant
+Child
+Adolescence
+Adult
+Old age
+Human sexuality
+Sexual intercourse
+Sexual orientation
+Gender
+Man
+Woman
+Cooking
+Food
+Bread
+Cereal
+Maize
+Rice
+Wheat
+Cheese
+Fruit
+Meat
+Salt
+Spice
+Sugar
+Vegetable
+Bean
+Potato
+Drink
+Alcoholic beverage
+Coffee
+Drinking water
+Milk
+Tea
+Entertainment
+Play (activity)
+Game
+Board game
+Card game
+Gambling
+Video game
+Sport
+Association football
+Sport of athletics
+Toy
+Martial arts
+Swimming
+Tourism
+Philosophy
+Aesthetics
+Beauty
+Epistemology
+Knowledge
+Belief
+Reason
+Truth
+Ethics
+Good and evil
+Morality
+Logic
+Metaphysics
+Free will
+Ontology
+Reality
+Eastern philosophy
+Confucianism
+Western philosophy
+Myth
+Greek mythology
+Religion
+Afterlife
+Deity
+God
+Meditation
+Prayer
+Ritual
+Shamanism
+Soul
+Spirituality
+Theology
+Atheism
+Secularism
+Abraham
+Bible
+Christianity
+Catholic Church
+Eastern Orthodox Church
+Protestantism
+Islam
+Shia Islam
+Sunni Islam
+Quran
+Judaism
+Moses
+Chinese folk religion
+Shinto
+Taoism
+Buddhism
+Mahayana
+Theravada
+Hinduism
+Vedas
+Jainism
+Sikhism
+African traditional religions
+Zoroastrianism
+Culture
+Folklore
+Festival
+Popular culture
+Tradition
+Oral tradition
+Society
+Community
+Power (political science)
+Social class
+Communication
+Information
+Social science
+Anthropology
+Sociology
+Ethnicity
+Indigenous peoples
+Politics
+Political party
+Political science
+Colonialism
+Imperialism
+Government
+Democracy
+Dictatorship
+Monarchy
+Ideology
+Anarchism
+Authoritarianism
+Capitalism
+Communism
+Conservatism
+Fascism
+Liberalism
+Nationalism
+Socialism
+Nation
+State (polity)
+Diplomacy
+Military
+International organizations
+European Union
+International Red Cross and Red Crescent Movement
+United Nations
+War
+Genocide
+Peace
+Terrorism
+Education
+School
+Library
+University
+Business
+Corporation
+Management
+Marketing
+Retail
+Trade union
+Economics
+Trade
+Finance
+Bank
+Money
+Goods
+Insurance
+Macroeconomics
+Microeconomics
+Service (economics)
+Tax
+Work (human activity)
+Economy
+Agriculture
+Manufacturing
+Construction
+Fishing
+Hunting
+Mining
+Disability
+Intellectual disability
+Physical disability
+Discrimination
+Racism
+Sexism
+Famine
+Feminism
+Human migration
+Human rights
+Liberty
+Privacy
+Slavery
+Social equality
+Pollution
+Poverty
+Violence
+Welfare spending
+Law
+Crime
+Theft
+Constitution
+Homicide
+Justice
+Police
+Property
+Psychology
+Emotion
+Anger
+Fear
+Happiness
+Humour
+Love
+Sadness
+Mind
+Cognition
+Consciousness
+Dream
+Imagination
+Memory
+Thought
+Human behavior
+Intelligence
+Learning
+Personality
+Perception
+Language
+Linguistics
+Grammar
+Word
+Literacy
+Personal name
+Speech
+English language
+German language
+French language
+Spanish language
+Portuguese language
+Latin
+Bengali language
+Hindustani language
+Sanskrit
+Greek language
+Russian language
+Chinese language
+Arabic
+Japanese language
+Malay language
+Swahili
+Writing
+Alphabet
+Arabic numerals
+Logogram
+Writing system
+Mass media
+Broadcasting
+Journalism
+Publishing
+Disease
+Allergy
+Arthritis
+Cancer
+Cardiovascular disease
+Myocardial infarction
+Stroke
+Dementia
+Diabetes
+Gastroenteritis
+Infection
+Common cold
+Influenza
+Malaria
+Pneumonia
+Sexually transmitted infection
+HIV/AIDS
+Smallpox
+Tuberculosis
+Mental disorder
+Injury
+Medicine
+Hospital
+Nursing
+Surgery
+Abortion
+Ageing
+Exercise
+Health
+Health care
+Mental health
+Hygiene
+Sanitation
+Nutrition
+Vitamin
+Obesity
+Drug
+Medication
+Anesthesia
+Antibiotic
+Birth control
+Vaccine
+Addiction
+Smoking
+Science
+Scientific method
+Measurement
+International System of Units
+Nature
+Research
+Astronomy
+Universe
+Solar System
+Sun
+Mercury (planet)
+Venus
+Earth
+Moon
+Mars
+Jupiter
+Saturn
+Uranus
+Neptune
+Asteroid
+Big Bang
+Black hole
+Comet
+Galaxy
+Milky Way
+Natural satellite
+Outer space
+Physical cosmology
+Planet
+Star
+Supernova
+Physics
+Energy
+Time
+Day
+Year
+Classical mechanics
+Force
+Mass
+Motion
+Newton's laws of motion
+Velocity
+Electricity
+Fundamental interactions
+Electromagnetism
+Gravity
+Strong interaction
+Weak interaction
+Magnetism
+Matter
+State of matter
+Solid
+Liquid
+Gas
+Plasma (physics)
+Atom
+Particle physics
+Standard Model
+Subatomic particle
+Electron
+Neutron
+Photon
+Proton
+Quantum mechanics
+Radioactive decay
+Space
+Vacuum
+Thermodynamics
+Heat
+Temperature
+Theory of relativity
+Speed of light
+Wave
+Electromagnetic radiation
+Light
+Color
+Optics
+Sound
+Biology
+Life
+Cell (biology)
+Death
+Suicide
+Abiogenesis
+Ecology
+Biodiversity
+Ecosystem
+Extinction
+Evolution
+Natural selection
+History of life
+Organism
+Genetics
+Gene
+Heredity
+Paleontology
+Taxonomy (biology)
+Species
+Archaea
+Bacteria
+Eukaryote
+Animal
+Zoology
+Arthropod
+Crustacean
+Insect
+Mollusca
+Vertebrate
+Amphibian
+Bird
+Chicken
+Fish
+Mammal
+Cat
+Cattle
+Dog
+Horse
+Pig
+Primate
+Human
+Human evolution
+Rodent
+Sheep
+Reptile
+Dinosaur
+Algae
+Plant
+Botany
+Tree
+Fungus
+Virus
+Anatomy
+Human body
+Circulatory system
+Blood
+Heart
+Ear
+Eye
+Hair
+Immune system
+Liver
+Muscle
+Nervous system
+Brain
+Respiratory system
+Lung
+Sense
+Skeleton
+Bone
+Skin
+Flower
+Seed
+Physiology
+Digestion
+Metabolism
+Photosynthesis
+Reproduction
+Egg
+Biological sex
+Pregnancy
+Sleep
+Chemistry
+Analytical chemistry
+Biochemistry
+Carbohydrate
+DNA
+Hormone
+Lipid
+Protein
+RNA
+Inorganic chemistry
+Organic chemistry
+Physical chemistry
+Substance (chemistry)
+Chemical element
+Periodic table
+Hydrogen
+Carbon
+Nitrogen
+Oxygen
+Silicon
+Iron
+Copper
+Silver
+Gold
+Chemical compound
+Acid
+Base (chemistry)
+Carbon dioxide
+Chemical bond
+Molecule
+Salt (chemistry)
+Water
+Chemical reaction
+Catalysis
+Fire
+Metal
+Alloy
+Bronze
+Steel
+Earth science
+Atmosphere of Earth
+Climate
+Climate change
+Season
+Weather
+Cloud
+Flood
+Lightning
+Rain
+Snow
+Storm
+Wind
+History of Earth
+Natural disaster
+Natural resource
+Geology
+Earthquake
+Erosion
+Internal structure of Earth
+Mineral
+Plate tectonics
+Rock (geology)
+Soil
+Volcano
+Technology
+Engineering
+Civil engineering
+Electrical engineering
+Mechanical engineering
+Waste
+Electric battery
+Explosive
+Gunpowder
+Fossil fuel
+Coal
+Natural gas
+Petroleum
+Nuclear power
+Renewable energy
+Hydropower
+Solar energy
+Wind power
+Animal husbandry
+Domestication
+Biotechnology
+Fertilizer
+Food preservation
+Garden
+Irrigation
+Oven
+Weapon
+Firearm
+Knife
+Armour
+Tool
+Machine
+Simple machine
+Lever
+Wheel
+Engine
+Electric motor
+Internal combustion engine
+Steam engine
+Robot
+Printing
+Book
+Mail
+Telecommunications
+Internet
+Radio
+Telephone
+Mobile phone
+Television
+Video
+Computer science
+Computer
+Artificial intelligence
+Cryptography
+Electronics
+Semiconductor
+Rocket
+Satellite
+Space exploration
+Spaceflight
+Transport
+Vehicle
+Aircraft
+Bicycle
+Car
+Ship
+Train
+Bridge
+Canal
+Road
+Navigation
+Compass
+Map
+Radar
+Calendar
+Clock
+Fortification
+Infrastructure
+Building
+Dam
+Concrete
+Glass
+Masonry
+Metallurgy
+Natural rubber
+Paper
+Plastic
+Textile
+Cotton
+Wood
+Camera
+Laser
+Lens
+Microscope
+Telescope
+Mathematics
+Algorithm
+Discrete mathematics
+Function (mathematics)
+Mathematical proof
+Set (mathematics)
+Number
+Natural number
+Prime number
+Integer
+0
+Real number
+E (mathematical constant)
+Pi
+Fraction
+Complex number
+Number theory
+Algebra
+Equation
+Variable (mathematics)
+Abstract algebra
+Linear algebra
+Mathematical analysis
+Calculus
+Infinity
+Limit (mathematics)
+Series (mathematics)
+Arithmetic
+Exponentiation
+Logarithm
+Geometry
+Angle
+Trigonometry
+Area
+Circle
+Line (geometry)
+Polygon
+Triangle
+Three-dimensional space
+Volume
+Topology
+Probability
+Statistics

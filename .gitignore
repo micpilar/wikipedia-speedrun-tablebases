@@ -1,0 +1,11 @@
+# Large, reproducible data (regenerate with scripts/)
+/dumps/
+/graph/*.bin
+/graph/edges.tmp
+/endings/*/*.wtd
+/endings/*/*.json
+/logs/
+/wtb
+/src/*.o
+/tmp/
+*.tmp

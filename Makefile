@@ -1,0 +1,20 @@
+CXX      ?= g++
+CXXFLAGS ?= -O3 -DNDEBUG -march=native -std=c++20 -Wall -Wextra -Wno-unused-parameter
+LDFLAGS  ?= -pthread -fopenmp
+LDLIBS   ?= -lz -lzstd
+
+SRC := src/main.cpp src/build.cpp src/gen.cpp src/probe.cpp src/index.cpp
+OBJ := $(SRC:.cpp=.o)
+
+all: wtb
+
+wtb: $(OBJ)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(OBJ) $(LDLIBS)
+
+src/%.o: src/%.cpp src/common.hpp src/commands.hpp
+	$(CXX) $(CXXFLAGS) -fopenmp -c -o $@ $<
+
+clean:
+	rm -f $(OBJ) wtb
+
+.PHONY: all clean
