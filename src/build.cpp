@@ -87,8 +87,8 @@ void load_pages(const std::string& path, PageStore& ps) {
     uint64_t rows = 0, kept = 0;
     while (r.next(line)) {
         if (line.size() < 2 || line[0] != '(') continue;
-        Field f[12];
-        int nf = parse_fields(line, f, 12);
+        Field f[4];
+        int nf = parse_fields(line, f, 4);
         if (nf < 4) continue;
         ++rows;
         int64_t ns = field_i64(f[1]);
@@ -122,8 +122,8 @@ void load_redirects(const std::string& path, const PageStore& ps, const TitleMap
     uint64_t rows = 0, kept = 0;
     while (r.next(line)) {
         if (line.size() < 2 || line[0] != '(') continue;
-        Field f[6];
-        int nf = parse_fields(line, f, 6);
+        Field f[4];
+        int nf = parse_fields(line, f, 4);
         if (nf < 3) continue;
         ++rows;
         int64_t ns = field_i64(f[1]);

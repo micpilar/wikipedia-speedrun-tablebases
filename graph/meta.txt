@@ -1,0 +1,11 @@
+wikipedia_speedrun_tablebase graph
+dump_date 20261101
+articles 7260698
+edges 715660733
+namespace0_pages 19359520
+raw_pagelinks_rows 862974490
+max_out_degree 11167
+max_in_degree 1675107
+articles_with_no_inlinks 282265
+articles_with_no_outlinks 2179
+isolated_articles 1201

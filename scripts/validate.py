@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -62,7 +63,7 @@ def normalize_bytes(title: str) -> bytes:
     return b
 
 
-def api_links(title, cache):
+def api_links(title, cache, delay=1.0):
     if title in cache:
         return cache[title]
     params = {
@@ -79,13 +80,20 @@ def api_links(title, cache):
     while True:
         url = API + "?" + urllib.parse.urlencode(params)
         req = urllib.request.Request(url, headers={"User-Agent": UA})
-        for attempt in range(6):
+        for attempt in range(10):
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     data = json.load(r)
                 break
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    wait = int(e.headers.get("Retry-After", "15"))
+                    print(f"  (rate limited; sleeping {wait}s)", file=sys.stderr)
+                    time.sleep(max(wait, delay))
+                else:
+                    time.sleep(delay * (attempt + 1))
             except Exception:
-                time.sleep(1 + attempt)
+                time.sleep(delay * (attempt + 1))
         else:
             raise RuntimeError(f"API failed for {title}")
         for page in data.get("query", {}).get("pages", []):
@@ -95,9 +103,9 @@ def api_links(title, cache):
             params.update(data["continue"])
         else:
             break
-        time.sleep(0.1)
+        time.sleep(delay)
     cache[title] = out
-    time.sleep(0.1)
+    time.sleep(delay)
     return out
 
 

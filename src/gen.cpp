@@ -42,7 +42,10 @@ uint32_t resolve_title(const std::string& raw, const AllTitles& at, const Titles
 bool valid_existing(const std::string& path, uint32_t n, uint32_t target) {
     WtdHeader h;
     if (!read_wtd_header(path, h)) return false;
-    return h.version == 1 && h.article_count == n && h.target_idx == target;
+    if (h.version != 1 || h.article_count != n || h.target_idx != target) return false;
+    struct stat st;
+    if (::stat(path.c_str(), &st) != 0) return false;
+    return (uint64_t)st.st_size == sizeof(WtdHeader) + h.compressed_size;
 }
 
 void write_target(const std::string& out_dir, const Graph& g, const Titles& titles,
@@ -59,28 +62,40 @@ void write_target(const std::string& out_dir, const Graph& g, const Titles& titl
     uint64_t t0 = now_ms();
     std::vector<uint8_t> dist(g.n);
     std::memset(dist.data(), UNREACHABLE, dist.size());
+    // A bitset visited test is ~8x smaller than the distance array and fits in
+    // L2, while dist[] is written only when a node is first discovered.
+    std::vector<uint64_t> visited(((size_t)g.n + 63) / 64, 0);
     std::vector<uint32_t> queue(g.n);
     dist[target] = 0;
+    visited[target >> 6] |= 1ULL << (target & 63);
     queue[0] = target;
-    uint32_t head = 0, tail = 1;
+    uint32_t head = 0, tail = 1, level_end = 1;
     uint32_t counts[256] = {0};
     counts[0] = 1;
     uint8_t maxd = 0;
+    uint8_t depth = 0;
 
     while (head < tail) {
         uint32_t u = queue[head++];
-        uint8_t du = dist[u];
-        if (du >= 254) continue;
-        uint8_t nd = (uint8_t)(du + 1);
         uint32_t begin = g.roff[u], end = g.roff[u + 1];
-        for (uint32_t i = begin; i < end; ++i) {
-            uint32_t v = g.redge[i];
-            if (dist[v] == UNREACHABLE) {
-                dist[v] = nd;
-                ++counts[nd];
-                if (nd > maxd) maxd = nd;
-                queue[tail++] = v;
+        if (depth < 254) {
+            uint8_t nd = (uint8_t)(depth + 1);
+            for (uint32_t i = begin; i < end; ++i) {
+                uint32_t v = g.redge[i];
+                uint64_t bit = 1ULL << (v & 63);
+                uint64_t& word = visited[v >> 6];
+                if (!(word & bit)) {
+                    word |= bit;
+                    dist[v] = nd;
+                    ++counts[nd];
+                    if (nd > maxd) maxd = nd;
+                    queue[tail++] = v;
+                }
             }
+        }
+        if (head == level_end) {
+            level_end = tail;
+            ++depth;
         }
     }
     counts[UNREACHABLE] = g.n - tail;
@@ -105,8 +120,9 @@ void write_target(const std::string& out_dir, const Graph& g, const Titles& titl
     h.build_time_ms = bfs_ms;
     h.dump_date = dump_date;
 
+    static thread_local uint64_t tmp_seq = 0;
     std::string tmp = path + ".tmp." + std::to_string((long)getpid()) + "." +
-                      std::to_string((long)std::hash<std::thread::id>{}(std::this_thread::get_id()));
+                      std::to_string((unsigned long long)++tmp_seq);
     std::FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) die("cannot create " + tmp + ": " + std::strerror(errno));
     if (std::fwrite(&h, sizeof(h), 1, f) != 1 ||
