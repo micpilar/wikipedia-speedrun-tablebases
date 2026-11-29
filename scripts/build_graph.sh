@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Build graph/{titles,pageids,forward,reverse}.bin from the verified dumps.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DUMPS="${DUMPS:-$ROOT/dumps}"
+GRAPH="${GRAPH:-$ROOT/graph}"
+THREADS="${THREADS:-$(nproc)}"
+DATE="$(sed -n 's/^snapshot=//p' "$DUMPS/SNAPSHOT" 2>/dev/null || true)"
+if [[ -z "${DATE}" ]]; then
+  DATE="$(grep -oE 'enwiki-[0-9]{8}-page\.sql\.gz' "$DUMPS/enwiki-latest-md5sums.txt" 2>/dev/null | head -1 | cut -d- -f2 || true)"
+fi
+if [[ -z "${DATE}" ]]; then
+  echo "cannot determine dump date; pass DATE=YYYYMMDD" >&2
+  exit 1
+fi
+
+mkdir -p "$GRAPH" "$ROOT/logs"
+cd "$ROOT"
+make -j"$THREADS"
+echo "building graph for snapshot $DATE with $THREADS threads"
+./wtb build --dumps "$DUMPS" --out "$GRAPH" --threads "$THREADS" --date "$DATE" \
+  2>&1 | tee "$ROOT/logs/build.log"

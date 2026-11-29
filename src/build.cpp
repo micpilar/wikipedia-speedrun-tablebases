@@ -97,6 +97,9 @@ void load_pages(const std::string& path, PageStore& ps) {
         if (id <= 0 || id > 0x7fffffffLL) continue;
         std::string title = unescape(std::string_view(f[2].p, f[2].len));
         if (title.empty()) continue;
+        // MediaWiki stores namespace-0 titles with underscores; the rest of
+        // the pipeline (and humans) use spaces.  Normalize once here.
+        normalize_title(title);
         PageRec rec;
         rec.page_id = (uint32_t)id;
         rec.title_off = (uint32_t)ps.blob.size();

@@ -188,6 +188,60 @@ struct Probe {
 
 }  // namespace
 
+int cmd_links(int argc, char** argv) {
+    std::string graph_dir = "/home/micpilar/Documents/wikipedia/graph";
+    std::string endings_dir = "/home/micpilar/Documents/wikipedia/endings";
+    std::string title_name, end_name;
+    size_t limit = 0;
+    bool tsv = false;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--graph" && i + 1 < argc) graph_dir = argv[++i];
+        else if (a == "--endings" && i + 1 < argc) endings_dir = argv[++i];
+        else if (a == "--title" && i + 1 < argc) title_name = argv[++i];
+        else if (a == "--end" && i + 1 < argc) end_name = argv[++i];
+        else if (a == "--limit" && i + 1 < argc) limit = (size_t)std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--tsv") tsv = true;
+        else die("unknown links option: " + a);
+    }
+    if (title_name.empty()) die("links requires --title TITLE");
+
+    Probe p;
+    p.open_graph(graph_dir);
+    uint32_t u = p.resolve(title_name);
+    if (u == NONE) die("cannot resolve title: " + title_name);
+    if (!end_name.empty()) {
+        uint32_t e = p.resolve(end_name);
+        if (e == NONE) die("cannot resolve ending title: " + end_name);
+        p.load_target(endings_dir, e);
+    }
+    uint32_t deg = p.g.out_degree(u);
+    std::fprintf(stderr, "out-degree of %.*s: %u\n", (int)p.titles.get(u).size(),
+                 p.titles.get(u).data(), deg);
+    size_t shown = 0;
+    for (uint32_t i = p.g.foff[u]; i < p.g.foff[u + 1]; ++i) {
+        if (limit && shown >= limit) break;
+        uint32_t v = p.g.fedge[i];
+        if (tsv) {
+            if (!end_name.empty())
+                std::printf("%u\t%u\t%.*s\t%u\n", v, p.pageids.ids[v],
+                            (int)p.titles.get(v).size(), p.titles.get(v).data(),
+                            (unsigned)p.dist[v]);
+            else
+                std::printf("%u\t%u\t%.*s\n", v, p.pageids.ids[v], (int)p.titles.get(v).size(),
+                            p.titles.get(v).data());
+        } else {
+            if (!end_name.empty())
+                std::printf("%.*s\tdistance=%u\n", (int)p.titles.get(v).size(),
+                            p.titles.get(v).data(), (unsigned)p.dist[v]);
+            else
+                std::printf("%.*s\n", (int)p.titles.get(v).size(), p.titles.get(v).data());
+        }
+        ++shown;
+    }
+    return 0;
+}
+
 int cmd_probe(int argc, char** argv) {
     std::string graph_dir = "/home/micpilar/Documents/wikipedia/graph";
     std::string endings_dir = "/home/micpilar/Documents/wikipedia/endings";
