@@ -86,6 +86,37 @@ compressed, so a full 10,000-ending database is on the order of 10 GB.
 
 See [docs/FORMAT.md](docs/FORMAT.md) for the byte-level format.
 
+## Python access
+
+`scripts/tablebase.py` reads the graph and `.wtd` files directly, with no
+third-party packages (it loads libzstd through `ctypes`):
+
+```python
+import sys
+sys.path.insert(0, "scripts")
+from tablebase import Graph, Tablebase
+
+g = Graph("graph")
+tb = Tablebase(g, "endings", "Wheat")
+
+tb.distance("Bread")                       # 1
+[g.title(u) for u in tb.layer(1)][:5]      # first five articles one click away
+[g.title(u) for u in tb.path("Bread")]     # ['Bread', 'Wheat']
+```
+
+The same reader has a CLI:
+
+```sh
+python3 scripts/tablebase.py --end Wheat --counts
+python3 scripts/tablebase.py --end Wheat --start Bread
+python3 scripts/tablebase.py --end Wheat --layer 2 --limit 50
+python3 scripts/tablebase.py --end Wheat --export layers/wheat
+```
+
+`--export` writes one `layer-NNN.tsv.gz` per non-empty layer, with columns
+`node`, `page_id`, `title` — the actual "1 click", "2 clicks", ... lists.
+Layer 255 is the set of articles that cannot reach the ending.
+
 ## How the graph is built
 
 The four dumps are streamed once each; no wikitext parsing is required.
