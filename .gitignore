@@ -9,3 +9,6 @@
 /src/*.o
 /tmp/
 *.tmp
+
+__pycache__/
+*.pyc
