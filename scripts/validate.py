@@ -78,6 +78,26 @@ def normalize_bytes(title: str) -> bytes:
     return b
 
 
+def api_query(params, delay=1.0):
+    """One API request with retry/backoff for rate limits."""
+    url = API + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    for attempt in range(10):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                wait = int(e.headers.get("Retry-After", "15"))
+                print(f"  (rate limited; sleeping {wait}s)", file=sys.stderr)
+                time.sleep(max(wait, delay))
+            else:
+                time.sleep(delay * (attempt + 1))
+        except Exception:
+            time.sleep(delay * (attempt + 1))
+    raise RuntimeError(f"API failed: {params.get('titles', '?')}")
+
+
 def api_links(title, cache, delay=1.0):
     if title in cache:
         return cache[title]
@@ -93,24 +113,7 @@ def api_links(title, cache, delay=1.0):
     }
     out = set()
     while True:
-        url = API + "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        for attempt in range(10):
-            try:
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    data = json.load(r)
-                break
-            except urllib.error.HTTPError as e:
-                if e.code == 429:
-                    wait = int(e.headers.get("Retry-After", "15"))
-                    print(f"  (rate limited; sleeping {wait}s)", file=sys.stderr)
-                    time.sleep(max(wait, delay))
-                else:
-                    time.sleep(delay * (attempt + 1))
-            except Exception:
-                time.sleep(delay * (attempt + 1))
-        else:
-            raise RuntimeError(f"API failed for {title}")
+        data = api_query(params, delay)
         for page in data.get("query", {}).get("pages", []):
             for link in page.get("links", []):
                 out.add(link["title"])
@@ -122,6 +125,30 @@ def api_links(title, cache, delay=1.0):
     cache[title] = out
     time.sleep(delay)
     return out
+
+
+def last_edit(title, cache, delay=1.0):
+    """Return the last revision date (YYYY-MM-DD) or None if unavailable."""
+    if title in cache:
+        return cache[title]
+    params = {
+        "action": "query",
+        "prop": "revisions",
+        "titles": title,
+        "rvprop": "timestamp",
+        "rvlimit": "1",
+        "format": "json",
+        "formatversion": "2",
+    }
+    try:
+        data = api_query(params, delay)
+        pages = data.get("query", {}).get("pages", [])
+        ts = pages[0]["revisions"][0]["timestamp"][:10] if pages and pages[0].get("revisions") else None
+    except Exception:
+        ts = None
+    cache[title] = ts
+    time.sleep(delay)
+    return ts
 
 
 def run_wtb(args):
@@ -147,7 +174,15 @@ def main():
     ap.add_argument("--count", type=int, default=5)
     ap.add_argument("--links-sample", type=int, default=3)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument(
+        "--snapshot",
+        default="20261101",
+        help="dump date (YYYYMMDD); pages edited later are skipped",
+    )
     args = ap.parse_args()
+
+    snap = args.snapshot.replace("-", "")
+    snapshot = f"{snap[:4]}-{snap[4:6]}-{snap[6:8]}"
 
     random.seed(args.seed)
     all_titles = AllTitles(args.graph + "/all_titles.bin")
@@ -161,6 +196,7 @@ def main():
         targets = random.sample(targets, args.count)
 
     cache = {}
+    edit_cache = {}
     failures = 0
     checked_edges = 0
 
@@ -183,7 +219,13 @@ def main():
             failures += 1
             continue
         ok = True
+        skipped = 0
         for a, b in zip(path, path[1:]):
+            edited = last_edit(a, edit_cache)
+            if edited and edited > snapshot:
+                print(f"  skip edge {a!r}: edited {edited} after snapshot {snapshot}")
+                skipped += 1
+                continue
             api = {all_titles.find(t) for t in api_links(a, cache)}
             api.discard(None)
             api.discard(NONE)
@@ -195,11 +237,16 @@ def main():
                 failures += 1
                 break
         if ok:
-            print(f"OK   {len(path) - 1:2d} clicks  {start} -> {end}")
+            suffix = f" ({skipped} edges skipped due to later edits)" if skipped else ""
+            print(f"OK   {len(path) - 1:2d} clicks  {start} -> {end}{suffix}")
 
     if args.links_sample:
         pool = [t for t in targets]
         for title in random.sample(pool, min(args.links_sample, len(pool))):
+            edited = last_edit(title, edit_cache)
+            if edited and edited > snapshot:
+                print(f"LINKS {title}: edited {edited} after snapshot {snapshot}; comparison skipped")
+                continue
             try:
                 ours = set()
                 out = run_wtb(["links", "--title", title, "--tsv"])

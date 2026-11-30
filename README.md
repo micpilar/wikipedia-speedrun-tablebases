@@ -225,8 +225,10 @@ API:
   link set.
 
 This catches redirect-resolution mistakes, title-normalization bugs and stale
-or missing edges.  A full dump-vs-API comparison is intentionally not part of
-the script because the API is rate-limited.
+or missing edges.  Pages whose last revision is after the dump date are
+skipped: their live links may legitimately differ from the snapshot, so
+comparing them would produce false failures.  A full dump-vs-API comparison is
+intentionally not part of the script because the API is rate-limited.
 
 ## Caveats
 
@@ -265,11 +267,24 @@ Snapshot: **2026-11-01** (MD5-verified).
 | Isolated articles | 1,201 |
 | Graph build time | 732.5 s (8 threads) |
 
+### Generated sets
+
+| Set | Endings | Size | Max distance histogram |
+|---|---:|---:|---|
+| Level 3 (`vital3.txt`) | 1,003 | 1.22 GB | 4: 1, 5: 971, 6: 31 |
+| Level 4 (`vital4.txt`) | in progress | — | — |
+| Demo (`demo10.txt`) | 10 | 13 MB | 4: 1, 5: 9 |
+
+The Level 3 list has 1,004 lines; one title ("Geographical regions") does not
+resolve to an article in this snapshot and is skipped.  Each Level 3 table is
+about 1.22 MB compressed (7.26 MB uncompressed), a compression ratio of roughly
+6:1.
+
 Demo run (10 well-known endings, 8 workers): **13.5 s wall**, 1.18–1.40 MB
 per compressed table, maximum distance 4–5.  The bitset-visited BFS scans all
-715M reverse edges per ending; the effective throughput is about 0.7
-endings/s, so Level 3 (~1,000 endings) takes roughly 25 minutes and Level 4
-(~10,000 endings) roughly 4 hours on this machine.
+715M reverse edges per ending; the effective throughput is about 0.6–0.9
+endings/s, so Level 3 (1,003 endings) takes roughly 25 minutes and Level 4
+(~10,000 endings) roughly 3–5 hours on this machine.
 
 The largest in-link counts are citation/taxonomy template targets (`ISBN`,
 `Geographic coordinate system`, `Digital object identifier`, `Wayback

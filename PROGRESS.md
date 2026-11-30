@@ -31,9 +31,10 @@
 - [x] Implement `wtb index` (manifest).
 - [x] Fetch vital-article ending lists (`endings/vital3.txt`, `endings/vital4.txt`).
 - [x] Build graph and record statistics (in progress; see below).
-- [ ] Benchmark BFS throughput.
-- [ ] Generate tablebases (Level 3 first, then Level 4).
-- [ ] Validate graph/tablebases against live Wikipedia links.
+- [x] Benchmark BFS throughput.
+- [x] Generate Level 3 tablebases (1,003 tables, 1.22 GB).
+- [ ] Generate Level 4 tablebases (~10,000 tables; running).
+- [x] Validate graph/tablebases against live Wikipedia links (spot checks).
 - [ ] Write final README with measured statistics.
 
 ### Graph build observations
