@@ -27,6 +27,21 @@ API = "https://en.wikipedia.org/w/api.php"
 NONE = 0xFFFFFFFF
 
 
+class Titles:
+    def __init__(self, path):
+        self.f = open(path, "rb")
+        self.mm = mmap.mmap(self.f.fileno(), 0, access=mmap.ACCESS_READ)
+        magic, self.n = struct.unpack_from("<4sI", self.mm, 0)
+        if magic != b"WTT1":
+            raise ValueError("bad titles magic")
+        self.off_base = 8
+        self.blob_base = self.off_base + (self.n + 1) * 8
+
+    def get(self, i):
+        a, b = struct.unpack_from("<QQ", self.mm, self.off_base + i * 8)
+        return self.mm[self.blob_base + a : self.blob_base + b]
+
+
 class AllTitles:
     def __init__(self, path):
         self.f = open(path, "rb")
@@ -136,6 +151,7 @@ def main():
 
     random.seed(args.seed)
     all_titles = AllTitles(args.graph + "/all_titles.bin")
+    titles = Titles(args.graph + "/titles.bin")
     targets = [
         line.strip()
         for line in open(args.endings, encoding="utf-8")
@@ -169,10 +185,11 @@ def main():
         ok = True
         for a, b in zip(path, path[1:]):
             api = {all_titles.find(t) for t in api_links(a, cache)}
+            api.discard(None)
             api.discard(NONE)
             b_idx = all_titles.find(b)
             checked_edges += 1
-            if b_idx not in api:
+            if b_idx is None or b_idx == NONE or b_idx not in api:
                 print(f"FAIL edge {a!r} -> {b!r}: target not in live API links")
                 ok = False
                 failures += 1
@@ -192,18 +209,26 @@ def main():
                         ours.add(int(parts[0]))
             except subprocess.CalledProcessError:
                 continue
-            api = {all_titles.find(t) for t in api_links(title, cache)}
-            api.discard(NONE)
+            api = set()
+            unresolved = []
+            for t in api_links(title, cache):
+                idx = all_titles.find(t)
+                if idx is None or idx == NONE:
+                    unresolved.append(t)
+                else:
+                    api.add(idx)
             missing = api - ours
             extra = ours - api
             print(
                 f"LINKS {title}: graph={len(ours)} api={len(api)} "
-                f"missing={len(missing)} extra={len(extra)}"
+                f"missing={len(missing)} extra={len(extra)} unresolved={len(unresolved)}"
             )
             if missing:
-                print("  missing examples:", [all_titles.get(i).decode("utf-8", "replace") for i in list(missing)[:5]])
+                print("  missing examples:", [titles.get(i).decode("utf-8", "replace") for i in list(missing)[:5]])
             if extra:
-                print("  extra examples:  ", [all_titles.get(i).decode("utf-8", "replace") for i in list(extra)[:5]])
+                print("  extra examples:  ", [titles.get(i).decode("utf-8", "replace") for i in list(extra)[:5]])
+            if unresolved:
+                print("  unresolved API titles:", unresolved[:5])
 
     print(f"checked {checked_edges} path edges; failures={failures}")
     return 1 if failures else 0

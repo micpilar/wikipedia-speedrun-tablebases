@@ -39,10 +39,11 @@ uint32_t resolve_title(const std::string& raw, const AllTitles& at, const Titles
     return idx;
 }
 
-bool valid_existing(const std::string& path, uint32_t n, uint32_t target) {
+bool valid_existing(const std::string& path, uint32_t n, uint32_t target, uint64_t dump_date) {
     WtdHeader h;
     if (!read_wtd_header(path, h)) return false;
     if (h.version != 1 || h.article_count != n || h.target_idx != target) return false;
+    if (dump_date != 0 && h.dump_date != dump_date) return false;
     struct stat st;
     if (::stat(path.c_str(), &st) != 0) return false;
     return (uint64_t)st.st_size == sizeof(WtdHeader) + h.compressed_size;
@@ -52,7 +53,7 @@ void write_target(const std::string& out_dir, const Graph& g, const Titles& titl
                   const PageIds& pageids, uint32_t target, int level, uint64_t dump_date,
                   bool force, std::mutex& log_mutex, size_t done, size_t total) {
     std::string path = ending_path(out_dir, target);
-    if (!force && valid_existing(path, g.n, target)) {
+    if (!force && valid_existing(path, g.n, target, dump_date)) {
         std::lock_guard<std::mutex> lk(log_mutex);
         std::fprintf(stderr, "[skip %zu/%zu] %.*s\n", done, total, (int)titles.get(target).size(),
                      titles.get(target).data());

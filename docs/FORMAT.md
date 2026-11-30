@@ -99,6 +99,7 @@ reachable non-target node, which is what `wtb probe --check` verifies.
 
 The English Wikipedia link graph has a small diameter (almost all articles are
 within a handful of clicks of a vital article), so 254 is a comfortable
-ceiling.  `255` is reserved for "unreachable".  One byte per article keeps a
-full distance table at ~7 MB before compression; zstd typically reduces it to
-roughly 1 MB.
+ceiling.  The largest value observed in the Level 3/4 runs is 6.  `255` is
+reserved for "unreachable" (or, in principle, a distance of 255 or more, which
+has not been observed).  One byte per article keeps a full distance table at
+~7 MB before compression; zstd typically reduces it to roughly 1 MB.

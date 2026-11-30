@@ -73,6 +73,9 @@
 - Live-API spot check: `Bread -> Wheat` is a real direct link; sampled
   shortest paths validated against `action=query&prop=links` before the
   API rate limit kicked in.
+- Python reader (`scripts/tablebase.py`) cross-checked against `wtb probe`
+  on 10 random starts across 5 endings: distances agree; layer counts and
+  exported layer files agree with the header counts.
 
 ### Storage
 

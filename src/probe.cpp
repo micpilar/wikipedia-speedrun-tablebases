@@ -3,6 +3,7 @@
 #include "common.hpp"
 #include "commands.hpp"
 
+#include <chrono>
 #include <random>
 #include <sys/stat.h>
 
@@ -119,7 +120,10 @@ struct Probe {
     }
 
     void print_random_start(unsigned min_dist) const {
-        std::mt19937_64 rng((uint64_t)std::time(nullptr) * 1000003ULL + h.target_idx);
+        std::random_device rd;
+        std::mt19937_64 rng(((uint64_t)rd() << 32) ^ rd() ^
+                            (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count() ^
+                            h.target_idx);
         uint64_t seen = 0;
         uint32_t chosen = NONE;
         for (uint32_t u = 0; u < g.n; ++u) {
