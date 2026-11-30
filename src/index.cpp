@@ -4,6 +4,7 @@
 #include "commands.hpp"
 
 #include <dirent.h>
+#include <filesystem>
 #include <sys/stat.h>
 
 namespace wtb {
@@ -57,6 +58,8 @@ int cmd_index(int argc, char** argv) {
 
     std::FILE* f = stdout;
     if (out_path != "-") {
+        std::filesystem::path parent = std::filesystem::path(out_path).parent_path();
+        if (!parent.empty()) std::filesystem::create_directories(parent);
         f = std::fopen(out_path.c_str(), "wb");
         if (!f) die("cannot create " + out_path);
     }

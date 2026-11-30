@@ -30,7 +30,7 @@
 - [x] Implement `wtb probe` (info, counts, layers, paths, random starts, checks).
 - [x] Implement `wtb index` (manifest).
 - [x] Fetch vital-article ending lists (`endings/vital3.txt`, `endings/vital4.txt`).
-- [x] Build graph and record statistics (in progress; see below).
+- [x] Build graph and record statistics.
 - [x] Benchmark BFS throughput.
 - [x] Generate Level 3 tablebases (1,003 tables, 1.22 GB).
 - [ ] Generate Level 4 tablebases (~10,000 tables; running).
@@ -77,6 +77,16 @@
 - Python reader (`scripts/tablebase.py`) cross-checked against `wtb probe`
   on 10 random starts across 5 endings: distances agree; layer counts and
   exported layer files agree with the header counts.
+- Level 3 complete: **1,003 tables, 1.22 GB**, max-distance histogram
+  4: 1, 5: 971, 6: 31.  Every table has the same reachable set:
+  7,258,517 reachable / 2,181 unreachable.
+- File-integrity check (`scripts/verify_files.py`) passed on a 50-table
+  random sample; `wtb probe --check` passed on 5 random endings.
+- Live-API validation passes for pages unchanged since 2026-11-01; pages
+  edited later are skipped.  Example: `Gastroenteritis` matched the API
+  exactly, 449/449 out-links.
+- Level 4 generation started 2026-11-30; throughput ~0.85 endings/s,
+  ETA ~3 hours for the ~9,000 new endings (Level 3 tables are reused).
 
 ### Storage
 

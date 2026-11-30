@@ -245,6 +245,8 @@ int cmd_gen(int argc, char** argv) {
         return 0;
     }
 
+    if (::mkdir(out_dir.c_str(), 0755) != 0 && errno != EEXIST)
+        die("cannot create " + out_dir + ": " + std::strerror(errno));
     for (int i = 0; i < 256; ++i) {
         char shard[8];
         std::snprintf(shard, sizeof(shard), "%02x", i);

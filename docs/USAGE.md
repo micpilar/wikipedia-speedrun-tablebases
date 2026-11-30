@@ -145,6 +145,10 @@ ALL=1 scripts/check_tables.sh         # every generated ending
 `dist[u] = 1 + min dist[out-neighbour]` over the whole graph.  It is the
 strongest offline check; it does not compare against live Wikipedia.
 
+`scripts/verify_files.py` is a complementary file-integrity check: it
+decompresses every table and validates the header, payload size, target
+distance and layer histogram.  Use `--sample N` for a quick pass.
+
 ## Caveats
 
 - Distances use every internal link in the parsed page, including links

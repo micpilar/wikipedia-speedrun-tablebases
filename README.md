@@ -230,6 +230,11 @@ skipped: their live links may legitimately differ from the snapshot, so
 comparing them would produce false failures.  A full dump-vs-API comparison is
 intentionally not part of the script because the API is rate-limited.
 
+For offline checks, `scripts/check_tables.sh` runs the full BFS optimality
+check (`wtb probe --check`) on a random sample of endings, and
+`scripts/verify_files.py` decompresses each table and verifies its header,
+payload size, target distance and layer counts.
+
 ## Caveats
 
 - **Links are from `pagelinks`.**  This is the parsed wikitext link table.  It
