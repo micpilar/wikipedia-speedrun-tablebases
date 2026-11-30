@@ -84,8 +84,9 @@ index/endings.tsv
 A `.wtd` file for an ending is ~7 MB uncompressed and typically ~1 MB
 compressed, so a full 10,000-ending database is on the order of 10 GB.
 
-See [docs/FORMAT.md](docs/FORMAT.md) for the byte-level format and
-[docs/USAGE.md](docs/USAGE.md) for more query/export recipes.
+See [docs/FORMAT.md](docs/FORMAT.md) for the byte-level format,
+[docs/USAGE.md](docs/USAGE.md) for more query/export recipes, and
+[docs/FAQ.md](docs/FAQ.md) for common questions.
 
 ## Python access
 
