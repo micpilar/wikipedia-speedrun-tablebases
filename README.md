@@ -235,7 +235,7 @@ Snapshot: **2026-11-01** (all four dumps MD5-verified).
 |---|---:|
 | Namespace-0 pages | 19,359,520 |
 | Articles (non-redirect nodes) | 7,260,698 |
-| Redirects resolved | 12,492,090 |
+| Redirect rows resolved to articles | 12,492,090 |
 | Raw kept links | 733,566,252 |
 | Unique links after dedup | 715,660,733 |
 | Max out-degree | 11,167 |

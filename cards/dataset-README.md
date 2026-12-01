@@ -39,7 +39,7 @@ to reach that ending — one byte per article, not a heuristic.
 | Format spec | [docs/FORMAT.md](https://github.com/micpilar/wikipedia-speedrun-tablebases/blob/main/docs/FORMAT.md) |
 
 The browser probe runs entirely client-side: it fetches one ~1.2 MB table, decompresses
-it with zstd in WebAssembly/JavaScript, and reconstructs the shortest path by walking
+it with zstd in JavaScript, and reconstructs the shortest path by walking
 the forward link graph.  No query server is involved.
 
 ## Files
@@ -157,8 +157,8 @@ runs a reverse BFS, and writes a new `.wtd` in seconds.
 ## Verification
 
 - All four source dumps were checked against Wikimedia's MD5 sums.
-- Every table's payload was decompressed and its distance histogram compared with
-  the header (`scripts/verify_files.py`).
+- A 200-table payload sample was decompressed end-to-end and its distance
+  histogram compared with the header (`scripts/verify_files.py`).
 - Sample tables were checked for the BFS optimality condition
   `dist[u] = 1 + min(dist[v])` over all out-links (`wtb probe --check`).
 - Random shortest paths were replayed against the live Wikipedia API, skipping
