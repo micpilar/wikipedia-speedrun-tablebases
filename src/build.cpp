@@ -540,15 +540,25 @@ int cmd_build(int argc, char** argv) {
     omp_set_num_threads(threads);
     ::mkdir(graph.c_str(), 0755);
 
-    std::string page_path = dumps + "/enwiki-latest-page.sql.gz";
-    std::string redirect_path = dumps + "/enwiki-latest-redirect.sql.gz";
-    std::string linktarget_path = dumps + "/enwiki-latest-linktarget.sql.gz";
-    std::string pagelinks_path = dumps + "/enwiki-latest-pagelinks.sql.gz";
-    for (auto* p : {&page_path, &redirect_path, &linktarget_path, &pagelinks_path}) {
-        std::FILE* f = std::fopen(p->c_str(), "rb");
-        if (!f) die("missing dump file " + *p);
-        std::fclose(f);
-    }
+    auto find_dump = [&](const std::string& table) {
+        std::vector<std::string> candidates;
+        if (dump_date.size() == 8)
+            candidates.push_back(dumps + "/enwiki-" + dump_date + "-" + table + ".sql.gz");
+        candidates.push_back(dumps + "/enwiki-latest-" + table + ".sql.gz");
+        for (const auto& path : candidates) {
+            std::FILE* f = std::fopen(path.c_str(), "rb");
+            if (f) {
+                std::fclose(f);
+                return path;
+            }
+        }
+        die("missing dump file for " + table + " (looked for " + candidates.front() + ")");
+        return std::string{};
+    };
+    std::string page_path = find_dump("page");
+    std::string redirect_path = find_dump("redirect");
+    std::string linktarget_path = find_dump("linktarget");
+    std::string pagelinks_path = find_dump("pagelinks");
 
     uint64_t t0 = now_ms();
     PageStore ps;

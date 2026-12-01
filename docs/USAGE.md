@@ -4,7 +4,7 @@ All commands run from the repository root and assume the graph and Level 3
 tables have been generated:
 
 ```sh
-scripts/download.sh
+WIKI_DATE=20261101 scripts/download.sh
 scripts/build_graph.sh
 scripts/generate.sh endings/vital3.txt
 ```
@@ -103,7 +103,7 @@ EOF
 
 `wtb gen` resolves redirects, skips duplicates and unknown titles, and writes
 each table atomically.  Existing tables are skipped, so the command is
-resumable.  A single BFS on this machine takes roughly 1–10 seconds.
+resumable.  A single BFS on this machine takes roughly 5–20 seconds.
 
 ## Python
 

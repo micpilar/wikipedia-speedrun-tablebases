@@ -1,5 +1,6 @@
 # Large, reproducible data (regenerate with scripts/)
-/dumps/
+/dumps/*
+!/dumps/SNAPSHOT
 /graph/*.bin
 /graph/edges.tmp
 /endings/*/*.wtd
