@@ -274,11 +274,12 @@ Every ending has the same reachable core: all 10,029 tables mark exactly
 reachable set does not. That is a property of this snapshot's giant component, not
 a generation bug.
 
-The Level 3 list had 1,004 lines; one title (`Geographical regions`) did not resolve
-to an article in this snapshot. The final index has 10,029 distinct endings after
-redirect resolution and deduplication across the Level 3 and Level 4 sets. Eight
-resolved titles use the canonical redirect target rather than the source-list spelling
-(for example `International organizations` → `International organization`).
+The source lists contain 1,004 Level 3 titles and 10,027 Level 4 titles. Nine source
+spellings resolve to a differently spelled article (for example
+`International organizations` → `International organization`); one Level 3 title
+(`Geographical regions`) does not resolve in this snapshot. The final union has
+10,029 distinct endings: 10,021 verbatim Level 4 titles, six canonical Level 4
+targets, and two canonical Level 3 targets not already present in Level 4.
 
 ## Validation
 
