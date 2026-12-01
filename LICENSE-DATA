@@ -1,0 +1,34 @@
+Data license: CC BY-SA 4.0
+==========================
+
+The derived graph data and distance tables in this project are built from the
+English Wikipedia database dumps. Wikipedia text is licensed by the Wikimedia
+Foundation under the Creative Commons Attribution-ShareAlike 4.0 International
+License (CC BY-SA 4.0), and the derived data here is distributed under the same
+terms.
+
+License: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+Summary: https://creativecommons.org/licenses/by-sa/4.0/
+
+You are free to share and adapt the data for any purpose, provided that you:
+
+  * give appropriate credit to Wikipedia and to this project,
+  * link to the license, and
+  * indicate if changes were made.
+
+If you remix, transform, or build upon the material, you must distribute your
+contributions under the same license as the original. No additional
+restrictions may be applied.
+
+Suggested attribution:
+
+  Data derived from English Wikipedia (2026-11-01 dump), via
+  "Wikipedia Speedrun Tablebases" by micpilar,
+  https://github.com/micpilar/wikipedia-speedrun-tablebases
+  Licensed CC BY-SA 4.0.
+
+The source code in this repository is licensed separately under the MIT License;
+see LICENSE.
+
+Wikipedia is a trademark of the Wikimedia Foundation. This project is not
+affiliated with or endorsed by the Wikimedia Foundation.

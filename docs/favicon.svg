@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0c1520"/>
+      <stop offset="1" stop-color="#080c11"/>
+    </linearGradient>
+    <linearGradient id="globe" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset=".6" stop-color="#5eead4"/>
+      <stop offset="1" stop-color="#fbbf24"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect x=".5" y=".5" width="63" height="63" rx="13.5" fill="none" stroke="#223140"/>
+  <g fill="none" stroke="url(#globe)" stroke-width="2.1">
+    <circle cx="32" cy="32" r="17"/>
+    <path d="M15 32h34M32 15c5.5 4.6 8.2 10.3 8.2 17S37.5 44.4 32 49c-5.5-4.6-8.2-10.3-8.2-17S26.5 19.6 32 15Z"/>
+  </g>
+  <circle cx="32" cy="32" r="4.4" fill="#7dd3fc"/>
+  <circle cx="44" cy="20" r="3" fill="#fbbf24"/>
+  <circle cx="21" cy="44" r="2.4" fill="#34d399"/>
+</svg>

@@ -5,8 +5,8 @@
 The English Wikipedia link graph is extremely well connected, and the default
 endings are deliberately broad "vital" articles.  A typical article links to a
 handful of broad topics (countries, years, sciences, taxonomy, etc.), and those
-topics link onward to the ending.  In the 2026-11-01 snapshot the largest
-distance observed across 1,003 Level 3 endings is **6**; most are 5.
+topics link onward to the ending.  In the 2026-11-01 snapshot the largest distance observed across all 10,029
+endings is **6**; most endings top out at 5.
 
 This is a property of the graph, not a bug.  You can confirm a path yourself
 with `wtb probe --end E --start S`, which prints the exact sequence of articles
@@ -81,7 +81,8 @@ out-links).
 ### How do I update to a newer dump?
 
 ```sh
-scripts/download.sh          # downloads and MD5-verifies the latest files
+scripts/download.sh          # latest snapshot
+# or: WIKI_DATE=20261101 scripts/download.sh
 scripts/build_graph.sh       # rebuilds graph/*.bin
 scripts/generate.sh endings/vital3.txt
 scripts/generate.sh endings/vital4.txt
@@ -94,8 +95,8 @@ from a different dump, so a rebuild cannot silently mix snapshots.
 
 Each BFS reads the reverse adjacency of every reachable node, about 715M edges
 (2.9 GB) for this graph.  Eight workers scanning simultaneously saturate the
-laptop's memory subsystem, so adding more threads does not help much.  Measured
-throughput is about 0.8–0.9 endings/s on 8 threads.
+laptop's memory subsystem, so adding more threads does not help much.  The final Level 4 pass averaged
+about 1.1 new endings/s on this machine.
 
 ### Can I query the data without the C++ tools?
 
@@ -105,15 +106,20 @@ can also export every layer as a gzipped TSV.
 
 ### Where is the data?
 
-Everything is under this repository:
+The code and manifests are on
+[GitHub](https://github.com/micpilar/wikipedia-speedrun-tablebases); the graph,
+all 10,029 tables and the browser shards are on
+[Hugging Face](https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases)
+(about 20 GB). Locally, a build uses:
 
 ```
 dumps/     original SQL dumps (~11 GB)
-graph/     graph binaries (~6.5 GB)
+graph/     graph binaries (~6.2 GB)
 endings/   one .wtd per ending (~1.2 MB each)
 index/     manifest of generated tables
+site_data/ browser shards (~1.6 GB)
 ```
 
-The raw dumps, graph binaries and tables are excluded from git because they are
-large and reproducible; the code, ending lists, formats, scripts and manifests
-are tracked.
+Raw dumps, graph binaries and tables are excluded from git because they are
+large and reproducible. The live browser probe is at
+[micpilar.github.io/wikipedia-speedrun-tablebases](https://micpilar.github.io/wikipedia-speedrun-tablebases/).

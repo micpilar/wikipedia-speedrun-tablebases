@@ -33,9 +33,11 @@
 - [x] Build graph and record statistics.
 - [x] Benchmark BFS throughput.
 - [x] Generate Level 3 tablebases (1,003 tables, 1.22 GB).
-- [ ] Generate Level 4 tablebases (~10,000 tables; running).
+- [x] Generate Level 4 tablebases (10,027 targets; 9,026 new tables).
 - [x] Validate graph/tablebases against live Wikipedia links (spot checks).
-- [ ] Write final README with measured statistics.
+- [x] Write final README with measured statistics.
+- [x] Build static browser probe and data shards.
+- [x] Publish code to GitHub, data to Hugging Face, site to GitHub Pages + HF Space.
 
 ### Graph build observations
 
@@ -85,8 +87,30 @@
 - Live-API validation passes for pages unchanged since 2026-11-01; pages
   edited later are skipped.  Example: `Gastroenteritis` matched the API
   exactly, 449/449 out-links.
-- Level 4 generation started 2026-11-30; throughput ~0.85 endings/s,
-  ETA ~3 hours for the ~9,000 new endings (Level 3 tables are reused).
+- Level 4 generation started 2026-11-30; 10,027 targets resolved, 9,026 new
+  tables written (1,001 reused from Level 3). Final set: **10,029 tables**,
+  **12.46 GB** compressed, **72.82 GB** uncompressed.
+- Final table max-distance histogram: 4: 2, 5: 7,366, 6: 2,661; mean distance
+  **3.0531**; every table has 7,258,517 reachable / 2,181 unreachable.
+- Per-table BFS time: mean 8.36 s, median 8.09 s, range 4.95–20.25 s.
+- `scripts/verify_files.py`: 200-table integrity sample passed.
+- `wtb probe --check`: 20-ending sample passed.
+- Live-API path/link validation passed, including `Gastroenteritis` 449/449.
+- Browser probe tested in Chromium against local and Hugging Face data:
+  distances, paths, layer browser, unreachable starts, unknown endings, mobile layout.
+
+## 2026-12-01 finalization
+
+- Generated browser shards in `site_data/` (1.6 GB, 4,612 files): title chunks,
+  page-id buckets, delta-coded forward-link chunks, endings manifest.
+- Built `web/` probe: hash routing, autocomplete, zstd table loading, path
+  reconstruction, layer charts, endings table, light/dark themes, share URLs.
+- Uploaded graph binaries, 10,029 `.wtd` + `.json` files, `site/` shards,
+  `index/` manifests and the dataset card to
+  `micpilar/wikipedia-speedrun-tablebases` on Hugging Face.
+- Published a static HF Space at `micpilar/wikipedia-speedrun-probe` and a
+  GitHub Pages copy from `docs/`.
+- Added MIT code license, CC BY-SA 4.0 data notice, README, FAQ and dataset cards.
 
 ### Storage
 

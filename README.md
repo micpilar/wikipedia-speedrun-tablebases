@@ -1,65 +1,205 @@
 # Wikipedia Speedrun Tablebases
 
-Precomputed **distance-to-ending** tables for the Wikipedia speedrun game.
+**How many clicks is it from any English Wikipedia article to a chosen ending?**
+This repository answers that exactly, for **10,029 endings**, using precomputed
+distance tables built from the **2026-11-01** Wikipedia dump.
 
-In a speedrun you are given a start article and an ending article and may only
-move by clicking links inside articles.  This repository builds the English
-Wikipedia link graph from the official Wikimedia SQL dumps and, for every
-chosen ending, computes the minimum number of clicks from **every** article to
-that ending.  The result is a tablebase in the same spirit as a chess endgame
-tablebase: instead of "distance to mate", it stores "distance to the target
-article".
+[![WikiSpeed Tablebases](web/og.png)](https://micpilar.github.io/wikipedia-speedrun-tablebases/)
 
-For an ending `E`, the tablebase answers immediately:
+**Live probe:** [micpilar.github.io/wikipedia-speedrun-tablebases](https://micpilar.github.io/wikipedia-speedrun-tablebases/) ·
+**Mirror:** [HF Static Space](https://huggingface.co/spaces/micpilar/wikipedia-speedrun-probe) ·
+**Data:** [Hugging Face dataset](https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases) ·
+**Code:** [GitHub](https://github.com/micpilar/wikipedia-speedrun-tablebases)
 
-- How many clicks is article `A` from `E`?
-- Which articles are exactly 1, 2, 3, ... clicks from `E`?
+In a Wikipedia speedrun you are given a start article and an ending article and may
+only move by clicking links inside articles. This project builds the English
+Wikipedia link graph from the official Wikimedia SQL dumps and, for each ending,
+runs a reverse breadth-first search to compute the minimum number of clicks from
+**every** article to that ending.
+
+The result is a tablebase in the chess sense: instead of “distance to mate”, it stores
+“distance to the target article”. One byte per article. No heuristic, no sampling,
+no query server.
+
+| | |
+|---|---:|
+| Articles (namespace-0, non-redirect) | **7,260,698** |
+| Unique directed links | **715,660,733** |
+| Precomputed endings | **10,029** |
+| Compressed tables | **12.46 GB** |
+| Uncompressed distance arrays | **72.82 GB** |
+| Mean distance | **3.0531** clicks |
+| Maximum observed distance | **6** clicks |
+| Reachable / unreachable articles | **7,258,517 / 2,181** |
+| Graph build | **732.5 s** on 8 threads |
+
+## What it can answer
+
+For any article `A` and precomputed ending `E`:
+
+- What is the exact minimum number of clicks from `A` to `E`?
+- Which articles are exactly `0`, `1`, `2`, … clicks from `E`?
 - What is a shortest path from `A` to `E`?
-- Pick a random start that is at least `k` clicks away from `E`.
-- Verify that the table is internally consistent.
+- Which first click from `A` is optimal (or how far is each out-link from `E`)?
+- Pick a random start at least `k` clicks from `E`.
+- Verify the tablebase's BFS optimality conditions.
+
+The browser probe does all of this client-side. It fetches one ~1.2 MB table,
+decompresses it with zstd, reconstructs the path from the forward graph, and renders
+the full distance histogram.
 
 ## Snapshot
 
 | | |
 |---|---|
 | Dump | English Wikipedia, **2026-11-01** |
-| Source | `https://dumps.wikimedia.org/enwiki/latest/` |
+| Source | `https://dumps.wikimedia.org/enwiki/20261101/` |
 | Files | `page`, `redirect`, `linktarget`, `pagelinks` (SQL, gzip) |
-| Checksums | MD5, from `enwiki-latest-md5sums.txt`; all verified |
-| Graph | namespace-0 articles, redirects resolved, duplicate/self links removed |
+| Checksums | MD5, from `enwiki-20261101-md5sums.txt`; all verified |
+| Graph | namespace-0 articles, redirects resolved, duplicate/self/red links removed |
 
-The graph and tables are reproducible from the dumps with the scripts in
-`scripts/`.  Raw dumps, graph binaries and generated `.wtd` files are excluded
-from git because they are large and regenerable; the code, ending lists,
-formats and measured statistics are tracked.
+The exact dump filenames, sizes and MD5s are recorded in [`dumps/SNAPSHOT`](dumps/SNAPSHOT).
+Raw dumps, graph binaries and `.wtd` tables are excluded from git because they are
+large and regenerable; the prebuilt copies live on Hugging Face.
 
-## Quick start
+## Quick start with prebuilt data
+
+Requires Python 3.9+ and `libzstd` (already present on most Linux systems). The Python
+reader has no third-party Python dependencies.
+
+```sh
+git clone https://github.com/micpilar/wikipedia-speedrun-tablebases
+cd wikipedia-speedrun-tablebases
+
+# full dataset (~20 GB) into an ignored folder
+hf download micpilar/wikipedia-speedrun-tablebases \
+  --repo-type dataset --local-dir wtb-data
+
+python3 scripts/tablebase.py --graph wtb-data/graph --endings wtb-data/endings \
+        --end Moon --start Pizza
+# path from Pizza to Moon: 3 clicks
+#   0  Pizza
+#   1  Bicerin
+#   2  List of sovereign states
+#   3  Moon
+```
+
+To fetch just the graph and one ending (about 6.3 GB), use
+`--include "graph/*" "endings/c5/4615877.*"`.
+
+If you built the data in this repository (see below), the paths are simply
+`--graph graph --endings endings`. The C++ tools default to those directories.
+
+## Build from the dumps
+
+Dependencies: a C++20 compiler, GNU Make, zlib, zstd, OpenMP, `curl`, `python3`.
+On Debian/Ubuntu: `sudo apt install build-essential zlib1g-dev libzstd-dev curl python3`.
 
 ```sh
 make -j"$(nproc)"
 
-# 1. Download and MD5-verify the dumps (~11 GB).
-scripts/download.sh
+# 1. Download and MD5-verify the 2026-11-01 dumps (~11 GB).
+WIKI_DATE=20261101 scripts/download.sh
 
 # 2. Build graph/*.bin from the dumps.
 scripts/build_graph.sh
 
-# 3. Fetch the default ending lists (Wikipedia:Vital articles).
-python3 scripts/fetch_endings.py --level 3 --out endings/vital3.txt
-python3 scripts/fetch_endings.py --level 4 --out endings/vital4.txt
-
-# 4. Generate tables (resumable).  Start with the ~1,000 level-3 endings.
+# 3. Generate the default ending sets (resumable, parallel).
 scripts/generate.sh endings/vital3.txt
+scripts/generate.sh endings/vital4.txt
 
-# 5. Query.
-./wtb probe --end "Wheat" --counts
-./wtb probe --end "Wheat" --start "Bread"
-./wtb probe --end "Wheat" --layer 1 --limit 20
-./wtb probe --end "Wheat" --random-start --min-dist 3
-./wtb probe --end "Wheat" --check
+# 4. Rebuild the manifest.
+./wtb index --graph graph --endings endings --out index/endings.tsv
 ```
 
-## What is stored
+The checked-in ending lists are already resolved from Wikipedia's
+[Level 3](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/3) and
+[Level 4](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/4) lists.
+`scripts/generate.sh` skips existing `.wtd` files, so an interrupted run resumes
+where it stopped. Use `--force` to regenerate.
+
+Any other article can be an ending:
+
+```sh
+printf 'Wheat\nMoon\nMy Favorite Article\n' > endings/custom.txt
+scripts/generate.sh endings/custom.txt
+```
+
+## Query tools
+
+### C++ CLI
+
+```sh
+./wtb probe --graph graph --endings endings --end "Wheat" --counts
+./wtb probe --graph graph --endings endings --end "Wheat" --start "Bread"
+./wtb probe --graph graph --endings endings --end "Wheat" --layer 1 --limit 20
+./wtb probe --graph graph --endings endings --end "Wheat" --random-start --min-dist 3
+./wtb probe --graph graph --endings endings --end "Wheat" --check
+
+./wtb links --graph graph --endings endings --title "Pizza" --end "Moon"
+```
+
+`--layer 0` is the ending itself; `--layer 1` is every article that links directly
+to it; `--layer 255` is the set of articles that cannot reach it. `--check` verifies
+the stored layer counts and the BFS condition over every edge.
+
+### Python
+
+```python
+import sys
+sys.path.insert(0, "scripts")
+from tablebase import Graph, Tablebase
+
+g = Graph("wtb-data/graph")
+tb = Tablebase(g, "wtb-data/endings", "Moon")
+
+tb.distance("Pizza")                    # 3
+[g.title(u) for u in tb.layer(1)][:5]   # articles one click from Moon
+[g.title(u) for u in tb.path("Pizza")]  # ['Pizza', 'Bicerin', 'List of sovereign states', 'Moon']
+```
+
+CLI recipes:
+
+```sh
+python3 scripts/tablebase.py --end Wheat --counts
+python3 scripts/tablebase.py --end Wheat --start Bread
+python3 scripts/tablebase.py --end Wheat --layer 2 --limit 50
+python3 scripts/tablebase.py --end Wheat --export layers/wheat
+```
+
+`--export` writes one `layer-NNN.tsv.gz` per non-empty layer with columns
+`node`, `page_id`, `title`. Layer 255 is the unreachable set.
+
+## Web probe
+
+The site in [`web/`](web/) (published to [`docs/`](docs/) for GitHub Pages) is a
+static, dependency-free browser application:
+
+- resolves the start title through the Wikipedia API, then maps its page id to a
+  title-sorted node id using 256 page-id buckets;
+- fetches and decompresses the ending's `.wtd` with `fzstd`;
+- reconstructs a shortest path from 4,096 delta-coded forward-link chunks;
+- browses any distance layer and renders the histogram;
+- supports shareable hash URLs such as
+  `#/probe?start=Pizza&end=Moon&seed=1`.
+
+There is no backend. All distance and path queries happen on the client. The data
+shards are served from the Hugging Face dataset with CORS enabled. For local
+development:
+
+```sh
+python3 -m http.server 8000
+# open http://localhost:8000/web/
+# (local mode reads ./site_data and ./endings automatically)
+```
+
+Regenerate the browser shards with:
+
+```sh
+python3 scripts/make_site_data.py
+```
+
+## Data format
 
 ```
 graph/
@@ -71,194 +211,25 @@ graph/
   meta.txt          build statistics
 
 endings/<shard>/<node>.wtd
-  one uint8 per article: minimum clicks to the ending, 255 = unreachable
+  one uint8 per article: exact clicks to the ending, 255 = unreachable
   zstd-compressed payload; header carries layer counts and metadata
 
 endings/<shard>/<node>.json
   per-ending metadata (title, layer sizes, BFS time, file size)
 
-index/endings.tsv
-  manifest of all generated tables
+index/endings.tsv   one row per table
+index/metadata.jsonl
+index/summary.json
 ```
 
-A `.wtd` file for an ending is ~7 MB uncompressed and typically ~1 MB
-compressed, so a full 10,000-ending database is on the order of 10 GB.
+Node ids are assigned in title order, so layer listings come out alphabetically.
+See [`docs/FORMAT.md`](docs/FORMAT.md) for the byte-level `.wtd` and graph layouts.
 
-See [docs/FORMAT.md](docs/FORMAT.md) for the byte-level format,
-[docs/USAGE.md](docs/USAGE.md) for more query/export recipes, and
-[docs/FAQ.md](docs/FAQ.md) for common questions.
+## Measured results
 
-## Python access
+Snapshot: **2026-11-01** (all four dumps MD5-verified).
 
-`scripts/tablebase.py` reads the graph and `.wtd` files directly, with no
-third-party packages (it loads libzstd through `ctypes`):
-
-```python
-import sys
-sys.path.insert(0, "scripts")
-from tablebase import Graph, Tablebase
-
-g = Graph("graph")
-tb = Tablebase(g, "endings", "Wheat")
-
-tb.distance("Bread")                       # 1
-[g.title(u) for u in tb.layer(1)][:5]      # first five articles one click away
-[g.title(u) for u in tb.path("Bread")]     # ['Bread', 'Wheat']
-```
-
-The same reader has a CLI:
-
-```sh
-python3 scripts/tablebase.py --end Wheat --counts
-python3 scripts/tablebase.py --end Wheat --start Bread
-python3 scripts/tablebase.py --end Wheat --layer 2 --limit 50
-python3 scripts/tablebase.py --end Wheat --export layers/wheat
-```
-
-`--export` writes one `layer-NNN.tsv.gz` per non-empty layer, with columns
-`node`, `page_id`, `title` — the actual "1 click", "2 clicks", ... lists.
-Layer 255 is the set of articles that cannot reach the ending.
-
-## How the graph is built
-
-The four dumps are streamed once each; no wikitext parsing is required.
-
-1. `page` gives namespace-0 page ids, titles and redirect flags.
-2. `redirect` maps redirect pages to their targets.
-3. `linktarget` maps the integer target ids used by `pagelinks` to titles.
-4. `pagelinks` gives `(source page, target id)` pairs.
-
-For every link, the target is resolved through redirect chains to its final
-namespace-0 article.  Links to other namespaces, red links, duplicate links and
-self-links are dropped.  The resulting directed graph is stored in compressed
-sparse row form in both directions.
-
-Node ids are assigned in title order, so layer listings and manifests come out
-alphabetically.  Titles are normalized from MediaWiki's database underscores to
-spaces.
-
-### Why reverse BFS
-
-A tablebase for ending `E` is the result of one breadth-first search from `E`
-over the **reverse** graph.  The first time a node is reached is its minimum
-number of clicks to `E`.  Because the graph is unweighted, BFS is exact.
-
-Each BFS touches every edge once; the searches for different endings are
-independent and are run in parallel.  Existing `.wtd` files are skipped, so
-generation can be stopped and resumed at any time.
-
-## Ending sets
-
-Two default sets come from Wikipedia's curated vital-article lists:
-
-- `endings/vital3.txt` — Level 3, about 1,000 core articles.
-- `endings/vital4.txt` — Level 4, about 10,000 articles (the set used by
-  several speedrun sites for "easy" or daily prompts).
-
-Any article can be an ending.  Put one title per line in a file and run:
-
-```sh
-./wtb gen --graph graph --endings my_endings.txt --out endings --threads 8
-```
-
-The generator resolves redirects, skips duplicates and unknown titles, and
-writes tables atomically.
-
-## Commands
-
-### `wtb build`
-
-```sh
-./wtb build --dumps dumps --out graph --threads 8 --date 20261101
-```
-
-Streams the dumps, builds the graph and writes `graph/meta.txt` plus the top
-in-link statistics.
-
-### `wtb gen`
-
-```sh
-./wtb gen --graph graph --endings endings/vital3.txt --out endings \
-          --threads 8 --date 20261101 [--limit N] [--start N] [--force]
-```
-
-`--limit` and `--start` operate on the resolved, de-duplicated ending list.
-`--force` regenerates existing files.  `--level` selects the zstd compression
-level (default 3).
-
-### `wtb probe`
-
-```sh
-./wtb probe --end TITLE [--counts] [--layer N] [--limit N] [--tsv]
-./wtb probe --end TITLE --start TITLE
-./wtb probe --end TITLE --random-start [--min-dist N]
-./wtb probe --end TITLE --check
-```
-
-`--layer 0` is the ending itself, `--layer 1` the articles that link directly
-to it, and so on.  `--layer 255` lists articles that cannot reach the ending.
-`--limit 0` means no limit.  `--check` verifies the stored layer counts and the
-BFS optimality conditions over the whole graph.
-
-### `wtb links`
-
-```sh
-./wtb links --title TITLE [--end TITLE] [--tsv]
-```
-
-Lists the direct out-links of an article.  With `--end`, each link is annotated
-with its distance to that ending; this is handy for seeing which first move is
-best.
-
-### `wtb index`
-
-Rebuilds `index/endings.tsv` and `index/summary.json` by scanning `.wtd`
-headers.
-
-## Validation
-
-`scripts/validate.py` spot-checks generated tables against the live Wikipedia
-API:
-
-- shortest paths are reconstructed from the tablebase and every edge is
-  checked against `action=query&prop=links`;
-- a sample of articles compares our out-link set with the API's namespace-0
-  link set.
-
-This catches redirect-resolution mistakes, title-normalization bugs and stale
-or missing edges.  Pages whose last revision is after the dump date are
-skipped: their live links may legitimately differ from the snapshot, so
-comparing them would produce false failures.  A full dump-vs-API comparison is
-intentionally not part of the script because the API is rate-limited.
-
-For offline checks, `scripts/check_tables.sh` runs the full BFS optimality
-check (`wtb probe --check`) on a random sample of endings, and
-`scripts/verify_files.py` decompresses each table and verifies its header,
-payload size, target distance and layer counts.
-
-## Caveats
-
-- **Links are from `pagelinks`.**  This is the parsed wikitext link table.  It
-  includes links that appear in templates, navigation boxes and references, and
-  excludes links that only exist in the rendered page's JavaScript or are
-  added by gadgets.  Speedrun house rules differ on references/navboxes; the
-  tablebase is the "all internal links" variant.  A stricter variant can be
-  built by filtering the graph.
-- **Redirects count as one click.**  If article `A` links to redirect `R` and
-  `R` points to `E`, the edge is stored as `A -> E`, which matches what the
-  browser does.
-- **The graph is a snapshot.**  Articles and links change; this database is
-  exactly the 2026-11-01 dump.
-- **Not every possible ending is precomputed.**  A full all-pairs distance
-  matrix is quadratic and not storable.  The default sets cover the curated
-  vital articles; `wtb gen` adds any other ending in seconds to minutes,
-  depending on graph size and hardware.
-- **Distance 255** means "no path found in this snapshot", not necessarily
-  "impossible forever".  The graph is not strongly connected.
-
-## Measured statistics
-
-Snapshot: **2026-11-01** (MD5-verified).
+### Graph
 
 | Metric | Value |
 |---|---:|
@@ -271,36 +242,102 @@ Snapshot: **2026-11-01** (MD5-verified).
 | Max in-degree | 1,675,107 (`ISBN`) |
 | Articles with no inlinks | 282,265 |
 | Isolated articles | 1,201 |
+| Average out-degree | 98.57 |
 | Graph build time | 732.5 s (8 threads) |
 
-### Generated sets
+The largest in-link targets are citation and taxonomy template targets: `ISBN`
+(1,675,107), `Geographic coordinate system` (1,251,186), `Digital object identifier`
+(737,823), `Wayback Machine` (681,026), `ISSN` (530,788). They are real clickable
+links in rendered pages, but generated by templates rather than prose.
 
-| Set | Endings | Size | Max distance histogram |
-|---|---:|---:|---|
-| Level 3 (`vital3.txt`) | 1,003 | 1.22 GB | 4: 1, 5: 971, 6: 31 |
-| Level 4 (`vital4.txt`) | in progress | — | — |
+### Tables
 
-The Level 3 list has 1,004 lines; one title ("Geographical regions") does not
-resolve to an article in this snapshot and is skipped.  Each Level 3 table is
-about 1.22 MB compressed (7.26 MB uncompressed), a compression ratio of roughly
-6:1.  The 10 demo endings are a subset of Level 3.
+| Metric | Value |
+|---|---:|
+| Endings | 10,029 |
+| Level 3 tables | 1,003 (1.22 GB) |
+| Final database | 10,029 tables, 12.46 GB compressed, 72.82 GB uncompressed |
+| Mean compressed table | 1.24 MB |
+| Compression ratio | 5.85 : 1 |
+| Table max-distance histogram | 4: 2 · 5: 7,366 · 6: 2,661 |
+| Mean distance over endings | 3.0531 |
+| Reachable / unreachable | 7,258,517 / 2,181 |
+| Per-table BFS time | mean 8.36 s, median 8.09 s, range 4.95–20.25 s |
+| Deepest observed endings | `Irregular galaxy`, `Lenticular galaxy`, `Alstroemeria`, `Symmetry in mathematics`, `Cauchy's integral formula`, `Walker circulation` |
 
-Demo run (10 well-known endings, 8 workers): **13.5 s wall**, 1.18–1.40 MB
-per compressed table, maximum distance 4–5.  The bitset-visited BFS scans all
-715M reverse edges per ending; the effective throughput is about 0.6–0.9
-endings/s, so Level 3 (1,003 endings) takes roughly 25 minutes and Level 4
-(~10,000 endings) roughly 3–5 hours on this machine.
+Every ending has the same reachable core: all 10,029 tables mark exactly
+7,258,517 articles reachable and 2,181 unreachable. The distances differ; the
+reachable set does not. That is a property of this snapshot's giant component, not
+a generation bug.
 
-The largest in-link counts are citation/taxonomy template targets (`ISBN`,
-`Geographic coordinate system`, `Digital object identifier`, `Wayback
-Machine`, `Taxonomy (biology)`, ...).  They are real clickable links in the
-rendered pages, but they are generated by templates rather than prose.  See
-the caveat above; a body-only graph can be produced by filtering the link
-source if a stricter ruleset is desired.
+The Level 3 list had 1,004 lines; one title (`Geographical regions`) did not resolve
+to an article in this snapshot. The final index has 10,029 distinct endings after
+redirect resolution and deduplication across the Level 3 and Level 4 sets. Eight
+resolved titles use the canonical redirect target rather than the source-list spelling
+(for example `International organizations` → `International organization`).
 
-## License and data
+## Validation
 
-The code in this repository is provided for research and personal use.  The
-Wikipedia dumps and derived data are subject to Wikipedia's licensing
-(CC BY-SA and GFDL for text; see the Wikimedia dump terms).  Chess tablebase
-files are cited as format inspiration only; no chess code is used.
+- `scripts/verify_files.py` decompresses every table and checks its header, payload
+  size, target, max distance and layer counts. A 200-table integrity sample passed.
+- `scripts/check_tables.sh` runs the full BFS optimality check (`wtb probe --check`)
+  on a random sample of endings.
+- `scripts/validate.py` replays shortest paths against the live Wikipedia API,
+  skipping pages edited after the snapshot. A 20-ending check passed; for example,
+  `Gastroenteritis` matched 449/449 live namespace-0 links.
+- The web probe was tested against the live Hugging Face dataset in Chromium:
+  distance, path, layers, share URLs, unreachable starts and unknown endings.
+
+These checks catch redirect-resolution mistakes, title-normalization bugs and stale
+or missing edges. A full dump-vs-API comparison is intentionally not part of the
+pipeline because the API is rate-limited and live pages drift.
+
+## Caveats
+
+- **Links are from `pagelinks`.** This includes template, infobox, navbox and
+  citation links. Speedrun house rules differ; a stricter body-only graph can be
+  built by filtering link provenance.
+- **Redirects count as one click.** A link to a redirect is resolved to its final
+  article, matching browser behavior.
+- **The graph is a snapshot.** Articles edited after 2026-11-01 may differ today.
+- **`255` means unreachable in this snapshot**, not impossible forever.
+- **Not every possible ending is precomputed.** A full all-pairs matrix is
+  quadratic. `wtb gen` adds any other ending in seconds.
+
+More in [`docs/FAQ.md`](docs/FAQ.md), [`docs/ALGORITHM.md`](docs/ALGORITHM.md) and
+[`docs/USAGE.md`](docs/USAGE.md).
+
+## Repository layout
+
+```
+src/                 C++20 graph builder, BFS generator, probe and index tools
+scripts/             download, build, generate, validate, Python reader, site data
+endings/             vital-article lists and resolution notes
+graph/               generated graph binaries (ignored)
+index/               finalized ending manifest and metadata
+docs/                format/algorithm/usage docs + published static site
+web/                 source for the browser probe
+site_data/           generated browser shards (ignored)
+cards/               Hugging Face dataset and Space cards
+```
+
+## License and attribution
+
+- **Code:** MIT. See [`LICENSE`](LICENSE).
+- **Data:** derived from English Wikipedia, distributed under
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). See
+  [`LICENSE-DATA`](LICENSE-DATA). Wikipedia is a trademark of the Wikimedia
+  Foundation; this project is not affiliated with or endorsed by it.
+- **Attribution:** built by **DeepSeek V4.1 Flash** running in **OpenCode**, from a
+  specification and review by [@micpilar](https://github.com/micpilar).
+- Chess tablebases were format inspiration only; no chess code is used.
+
+```bibtex
+@misc{wikipedia_speedrun_tablebases_2026,
+  title  = {Wikipedia Speedrun Tablebases: exact click distances for 10,029 endings},
+  author = {micpilar},
+  year   = {2026},
+  note   = {English Wikipedia 2026-11-01 dump; built with DeepSeek V4.1 Flash in OpenCode},
+  url    = {https://github.com/micpilar/wikipedia-speedrun-tablebases}
+}
+```

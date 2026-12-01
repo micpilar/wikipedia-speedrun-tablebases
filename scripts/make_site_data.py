@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Build the compact browser dataset used by the static probe site.
+
+The full graph is far too large to load in a browser, so this script emits
+small, independently fetchable shards:
+
+    site_data/
+      manifest.json          stats, chunk sizes, data URLs
+      endings.json.gz        all 10,029 endings + layer counts
+      titles/000.gz ...      node id -> title, 256 contiguous chunks
+      titles/index.json      first title of every title chunk
+      pageids/00.gz ...      page id -> node id, 256 hash buckets
+      forward/0000.gz ...    out-links for ~1,773 nodes, delta encoded
+      forward/index.json     forward chunk geometry
+
+Everything is gzip-compressed with mtime=0 so repeated builds are
+byte-identical.  The output directory is ignored by git; upload it to the
+Hugging Face dataset under `site/` (see scripts/publish_data.sh).
+
+    python3 scripts/make_site_data.py --out site_data --workers 8
+
+Use --only titles,pageids,forward,endings to rebuild a subset.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import mmap
+import os
+import struct
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+import numpy as np
+
+N_TITLE_CHUNKS = 256
+N_FORWARD_CHUNKS = 4096
+N_PAGEID_BUCKETS = 256
+
+DATASET_BASE = (
+    "https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases"
+    "/resolve/main"
+)
+
+
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def gz(data: bytes, level: int = 6) -> bytes:
+    return gzip.compress(data, compresslevel=level, mtime=0)
+
+
+def write_atomic(path: str, data: bytes) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def write_gz(path: str, raw: bytes, level: int = 6) -> None:
+    write_atomic(path, gz(raw, level))
+
+
+def exists(path: str) -> bool:
+    return os.path.exists(path) and os.path.getsize(path) > 0
+
+
+class Titles:
+    def __init__(self, path: str):
+        self.f = open(path, "rb")
+        self.mm = mmap.mmap(self.f.fileno(), 0, access=mmap.ACCESS_READ)
+        magic, self.n = struct.unpack_from("<4sI", self.mm, 0)
+        if magic != b"WTT1":
+            raise ValueError(f"{path}: bad magic")
+        self.off = np.frombuffer(self.mm, dtype="<u8", count=self.n + 1, offset=8)
+        self.blob = 8 + (self.n + 1) * 8
+
+    def get(self, u: int) -> str:
+        a = int(self.off[u])
+        b = int(self.off[u + 1])
+        return self.mm[self.blob + a : self.blob + b].decode("utf-8", "replace")
+
+
+class Forward:
+    def __init__(self, path: str):
+        self.f = open(path, "rb")
+        self.mm = mmap.mmap(self.f.fileno(), 0, access=mmap.ACCESS_READ)
+        magic, self.n, self.m = struct.unpack_from("<4sIQ", self.mm, 0)
+        if magic != b"WTF1":
+            raise ValueError(f"{path}: bad magic")
+        self.off = np.frombuffer(self.mm, dtype="<u4", count=self.n + 1, offset=16)
+        self.edge_base = 16 + (self.n + 1) * 4
+        self.edges = np.frombuffer(
+            self.mm, dtype="<u4", count=self.m, offset=self.edge_base
+        )
+
+
+def build_endings(graph_dir: str, index_dir: str, out: str) -> dict:
+    meta_path = os.path.join(index_dir, "metadata.jsonl")
+    rows = []
+    with open(meta_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            j = json.loads(line)
+            counts = j["counts"]
+            reachable = j["reachable"]
+            mean = sum(d * counts[d] for d in range(len(counts))) / reachable
+            rows.append(
+                {
+                    "i": j["target_idx"],
+                    "t": j["title"],
+                    "p": j["page_id"],
+                    "d": j["max_distance"],
+                    "c": counts,
+                    "u": j["unreachable"],
+                    "b": j["file_bytes"],
+                    "m": round(mean, 4),
+                    "ms": j["bfs_ms"],
+                    "g": j.get("generated_utc", ""),
+                }
+            )
+    rows.sort(key=lambda r: r["t"].encode("utf-8"))
+    path = os.path.join(out, "endings.json.gz")
+    write_gz(path, json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode())
+    log(f"endings: {len(rows)} rows, {os.path.getsize(path) / 1e6:.2f} MB gz")
+    return {"rows": rows, "path": path}
+
+
+def build_title_chunks(titles: Titles, out: str, workers: int, skip: bool) -> dict:
+    directory = os.path.join(out, "titles")
+    os.makedirs(directory, exist_ok=True)
+    chunk = (titles.n + N_TITLE_CHUNKS - 1) // N_TITLE_CHUNKS
+    index = []
+
+    def make(c: int) -> None:
+        start = c * chunk
+        end = min(titles.n, start + chunk)
+        lines = []
+        for u in range(start, end):
+            lines.append(f"{u}\t{titles.get(u)}")
+        raw = ("\n".join(lines) + "\n").encode("utf-8")
+        write_gz(os.path.join(directory, f"{c:03d}.gz"), raw)
+        index.append((c, start, end, titles.get(start)))
+
+    todo = [
+        c
+        for c in range(N_TITLE_CHUNKS)
+        if not (skip and exists(os.path.join(directory, f"{c:03d}.gz")))
+    ]
+    log(f"titles: chunk size {chunk}, {len(todo)} chunks to build")
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [ex.submit(make, c) for c in todo]
+        for i, fut in enumerate(futures, 1):
+            fut.result()
+            if i % 32 == 0 or i == len(futures):
+                log(f"titles: {i}/{len(futures)}")
+    # Re-scan existing chunks so a resumed build still writes the full index.
+    index = []
+    for c in range(N_TITLE_CHUNKS):
+        start = c * chunk
+        end = min(titles.n, start + chunk)
+        index.append({"c": c, "start": start, "end": end, "first": titles.get(start)})
+    idx = {"nodes": titles.n, "chunk_nodes": chunk, "chunks": index}
+    write_atomic(os.path.join(directory, "index.json"), json.dumps(idx).encode())
+    return idx
+
+
+def build_pageid_buckets(pageids_path: str, out: str, workers: int, skip: bool) -> dict:
+    with open(pageids_path, "rb") as f:
+        magic, n = struct.unpack("<4sI", f.read(8))
+        if magic != b"WTP1":
+            raise ValueError("bad pageids magic")
+        pageids = np.frombuffer(f.read(n * 4), dtype="<u4", count=n)
+    directory = os.path.join(out, "pageids")
+    os.makedirs(directory, exist_ok=True)
+
+    def make(b: int) -> int:
+        mask = (pageids & 0xFF) == b
+        ps = pageids[mask]
+        us = np.flatnonzero(mask).astype("<u4")
+        order = np.argsort(ps, kind="stable")
+        pairs = np.empty((len(ps), 2), dtype="<u4")
+        pairs[:, 0] = ps[order]
+        pairs[:, 1] = us[order]
+        write_gz(os.path.join(directory, f"{b:02x}.gz"), pairs.tobytes())
+        return len(ps)
+
+    todo = [
+        b
+        for b in range(N_PAGEID_BUCKETS)
+        if not (skip and exists(os.path.join(directory, f"{b:02x}.gz")))
+    ]
+    log(f"pageids: {len(todo)} buckets to build")
+    total = 0
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for i, count in enumerate(ex.map(make, todo), 1):
+            total += count
+            if i % 32 == 0 or i == len(todo):
+                log(f"pageids: {i}/{len(todo)}")
+    return {"nodes": int(n), "buckets": N_PAGEID_BUCKETS, "entries": total}
+
+
+def forward_raw(fwd: Forward, c: int, chunk: int) -> bytes:
+    start = c * chunk
+    end = min(fwd.n, start + chunk)
+    count = end - start
+    a = int(fwd.off[start])
+    b = int(fwd.off[end])
+    seg = fwd.edges[a:b].astype(np.uint32, copy=True)
+    if len(seg):
+        delta = np.empty_like(seg)
+        delta[0] = seg[0]
+        delta[1:] = seg[1:] - seg[:-1]
+        starts = fwd.off[start + 1 : end].astype(np.int64) - a
+        if len(starts):
+            delta[starts] = seg[starts]
+    else:
+        delta = seg
+    header = struct.pack("<II", start, count)
+    offsets = (fwd.off[start : end + 1] - a).astype("<u4").tobytes()
+    return header + offsets + delta.tobytes()
+
+
+def build_forward_chunks(forward_path: str, out: str, workers: int, skip: bool) -> dict:
+    fwd = Forward(forward_path)
+    directory = os.path.join(out, "forward")
+    os.makedirs(directory, exist_ok=True)
+    chunk = (fwd.n + N_FORWARD_CHUNKS - 1) // N_FORWARD_CHUNKS
+    log(f"forward: chunk size {chunk}, build directory {directory}")
+    todo = [
+        c
+        for c in range(N_FORWARD_CHUNKS)
+        if not (skip and exists(os.path.join(directory, f"{c:04d}.gz")))
+    ]
+    if skip:
+        log(f"forward: {N_FORWARD_CHUNKS - len(todo)} chunks already present")
+
+    pending = []
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for i, c in enumerate(todo, 1):
+            raw = forward_raw(fwd, c, chunk)
+            pending.append(
+                ex.submit(write_gz, os.path.join(directory, f"{c:04d}.gz"), raw)
+            )
+            while len(pending) >= workers * 3:
+                pending.pop(0).result()
+            if i % 64 == 0 or i == len(todo):
+                log(f"forward: submitted {i}/{len(todo)}")
+        for fut in pending:
+            fut.result()
+    idx = {
+        "nodes": fwd.n,
+        "edges": fwd.m,
+        "chunk_nodes": chunk,
+        "chunks": N_FORWARD_CHUNKS,
+        "encoding": "u32 delta per source node; u32 offsets from chunk edge base",
+        "header": "u32 start_node, u32 n_nodes, (n_nodes+1) u32 offsets, edges",
+    }
+    write_atomic(os.path.join(directory, "index.json"), json.dumps(idx).encode())
+    return idx
+
+
+def top_in_degree(graph_dir: str, titles: Titles, k: int = 12) -> list:
+    path = os.path.join(graph_dir, "reverse.bin")
+    with open(path, "rb") as f:
+        magic, n, m = struct.unpack("<4sIQ", f.read(16))
+        if magic != b"WTR1":
+            raise ValueError("bad reverse magic")
+        off = np.frombuffer(f.read((n + 1) * 4), dtype="<u4", count=n + 1)
+    deg = np.diff(off)
+    top = np.argpartition(deg, -k)[-k:]
+    top = top[np.argsort(deg[top])[::-1]]
+    return [{"title": titles.get(int(u)), "in_degree": int(deg[u])} for u in top]
+
+
+def graph_meta(path: str) -> dict:
+    out = {}
+    if not os.path.exists(path):
+        return out
+    for line in open(path, encoding="utf-8"):
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2:
+            out[parts[0]] = parts[1]
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--graph", default="graph")
+    ap.add_argument("--index", default="index")
+    ap.add_argument("--out", default="site_data")
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--skip-existing", action="store_true")
+    ap.add_argument(
+        "--only",
+        default="endings,titles,pageids,forward",
+        help="comma separated: endings,titles,pageids,forward",
+    )
+    args = ap.parse_args(argv)
+    only = {x.strip() for x in args.only.split(",") if x.strip()}
+    os.makedirs(args.out, exist_ok=True)
+
+    t0 = time.time()
+    titles = Titles(os.path.join(args.graph, "titles.bin"))
+    log(f"graph: {titles.n:,} articles")
+
+    endings = None
+    if "endings" in only:
+        endings = build_endings(args.graph, args.index, args.out)
+    if "titles" in only:
+        build_title_chunks(titles, args.out, args.workers, args.skip_existing)
+    if "pageids" in only:
+        build_pageid_buckets(
+            os.path.join(args.graph, "pageids.bin"), args.out, args.workers,
+            args.skip_existing,
+        )
+    if "forward" in only:
+        build_forward_chunks(
+            os.path.join(args.graph, "forward.bin"), args.out, args.workers,
+            args.skip_existing,
+        )
+
+    if endings is None:
+        path = os.path.join(args.out, "endings.json.gz")
+        if exists(path):
+            endings = {
+                "rows": json.loads(gzip.decompress(open(path, "rb").read())),
+                "path": path,
+            }
+        else:
+            raise SystemExit("endings.json.gz missing; rebuild with --only endings")
+
+    rows = endings["rows"]
+    compressed = sum(r["b"] for r in rows)
+    reachable = sum(sum(r["c"][:255]) for r in rows) // len(rows)
+    weighted_num = sum(sum(d * r["c"][d] for d in range(len(r["c"]))) for r in rows)
+    weighted_den = sum(sum(r["c"][:255]) for r in rows)
+    hist = {}
+    for r in rows:
+        hist[str(r["d"])] = hist.get(str(r["d"]), 0) + 1
+    top_layer1 = sorted(rows, key=lambda r: r["c"][1], reverse=True)[:8]
+    top_mean = sorted(rows, key=lambda r: r["m"])[:5]
+    slowest = sorted(rows, key=lambda r: r["d"], reverse=True)[:6]
+
+    manifest = {
+        "name": "Wikipedia Speedrun Tablebases",
+        "tagline": "Every article, every click, measured backwards.",
+        "snapshot": "2026-11-01",
+        "dump_date": 20261101,
+        "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "articles": int(titles.n),
+        "endings": len(rows),
+        "endings_bytes": compressed,
+        "endings_uncompressed_bytes": int(titles.n) * len(rows),
+        "max_distance_histogram": hist,
+        "mean_distance": round(weighted_num / weighted_den, 4),
+        "reachable": reachable,
+        "unreachable": int(rows[0]["u"]),
+        "top_in_degree": top_in_degree(args.graph, titles),
+        "top_layer1": [
+            {"title": r["t"], "idx": r["i"], "layer1": r["c"][1], "mean": r["m"]}
+            for r in top_layer1
+        ],
+        "closest_endings": [
+            {"title": r["t"], "idx": r["i"], "mean": r["m"]} for r in top_mean
+        ],
+        "deepest_endings": [
+            {"title": r["t"], "idx": r["i"], "max": r["d"]} for r in slowest
+        ],
+        "chunking": {
+            "title_chunks": N_TITLE_CHUNKS,
+            "pageid_buckets": N_PAGEID_BUCKETS,
+            "forward_chunks": N_FORWARD_CHUNKS,
+        },
+        "dataset_base": DATASET_BASE,
+        "data_base": DATASET_BASE + "/site",
+        "endings_base": DATASET_BASE + "/endings",
+        "graph_meta": graph_meta(os.path.join(args.graph, "meta.txt")),
+        "examples": [
+            {"start": "Pizza", "end": "Moon", "label": "Pizza to the Moon"},
+            {"start": "Coffee", "end": "Alstroemeria", "label": "Coffee to a flower"},
+            {"start": "Pizza", "end": "Irregular galaxy", "label": "Pizza to a galaxy"},
+            {"start": "Bread", "end": "Wheat", "label": "Bread to Wheat"},
+        ],
+    }
+    path = os.path.join(args.out, "manifest.json")
+    write_atomic(path, json.dumps(manifest, ensure_ascii=False, indent=2).encode())
+    log(f"manifest: {os.path.getsize(path)} bytes")
+    log(f"done in {time.time() - t0:.1f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
