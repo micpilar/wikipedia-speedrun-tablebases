@@ -20,9 +20,9 @@ struct Row {
 }  // namespace
 
 int cmd_index(int argc, char** argv) {
-    std::string graph_dir = "/home/micpilar/Documents/wikipedia/graph";
-    std::string endings_dir = "/home/micpilar/Documents/wikipedia/endings";
-    std::string out_path = "/home/micpilar/Documents/wikipedia/index/endings.tsv";
+    std::string graph_dir = "graph";
+    std::string endings_dir = "endings";
+    std::string out_path = "index/endings.tsv";
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--graph" && i + 1 < argc) graph_dir = argv[++i];

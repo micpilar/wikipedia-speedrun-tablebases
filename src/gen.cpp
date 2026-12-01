@@ -174,8 +174,8 @@ void write_target(const std::string& out_dir, const Graph& g, const Titles& titl
 }  // namespace
 
 int cmd_gen(int argc, char** argv) {
-    std::string graph_dir = "/home/micpilar/Documents/wikipedia/graph";
-    std::string out_dir = "/home/micpilar/Documents/wikipedia/endings";
+    std::string graph_dir = "graph";
+    std::string out_dir = "endings";
     std::string endings_file;
     int threads = (int)std::thread::hardware_concurrency();
     int level = 3;

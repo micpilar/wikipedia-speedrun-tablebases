@@ -193,8 +193,8 @@ struct Probe {
 }  // namespace
 
 int cmd_links(int argc, char** argv) {
-    std::string graph_dir = "/home/micpilar/Documents/wikipedia/graph";
-    std::string endings_dir = "/home/micpilar/Documents/wikipedia/endings";
+    std::string graph_dir = "graph";
+    std::string endings_dir = "endings";
     std::string title_name, end_name;
     size_t limit = 0;
     bool tsv = false;
@@ -247,8 +247,8 @@ int cmd_links(int argc, char** argv) {
 }
 
 int cmd_probe(int argc, char** argv) {
-    std::string graph_dir = "/home/micpilar/Documents/wikipedia/graph";
-    std::string endings_dir = "/home/micpilar/Documents/wikipedia/endings";
+    std::string graph_dir = "graph";
+    std::string endings_dir = "endings";
     std::string end_name, start_name, out_path;
     int layer = -1;
     size_t limit = 100;

@@ -524,8 +524,8 @@ void print_top_inlinks(const std::string& graph_dir, const CsrStats& st) {
 }  // namespace
 
 int cmd_build(int argc, char** argv) {
-    std::string dumps = "/home/micpilar/Documents/wikipedia/dumps";
-    std::string graph = "/home/micpilar/Documents/wikipedia/graph";
+    std::string dumps = "dumps";
+    std::string graph = "graph";
     int threads = (int)std::thread::hardware_concurrency();
     std::string dump_date = "unknown";
     for (int i = 1; i < argc; ++i) {
