@@ -11,11 +11,16 @@ echo "== graph =="
 cat graph/meta.txt 2>/dev/null || echo "(no graph yet)"
 echo
 echo "== sizes =="
-du -sh dumps graph endings index 2>/dev/null || true
+du -sh dumps graph endings index site_data 2>/dev/null || true
+du -sh archive/* 2>/dev/null || true
 echo
 echo "== generated tables =="
 find endings -name '*.wtd' 2>/dev/null | wc -l
 cat index/summary.json 2>/dev/null || true
+echo
+echo "== diffs =="
+find diffs -name '*.wdx' 2>/dev/null | wc -l
+cat diffs/summary.json 2>/dev/null || true
 echo
 echo "== recent build log =="
 tail -20 logs/build.log 2>/dev/null || true
