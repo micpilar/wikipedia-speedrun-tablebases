@@ -70,8 +70,10 @@
   with 8 workers, 1.18–1.40 MB per `.wtd` (zstd level 3).
 - Each BFS scans all 715M reverse edges; distances max out at 4–5 clicks
   for these endings. 7,258,517 of 7,260,698 articles can reach them.
-- Effective throughput ~0.74 endings/s; Level 3 (~1,000 endings) ≈ 23 min,
-  Level 4 (~10,000 endings) ≈ 3.8 h.
+- That early benchmark implied ~0.74 endings/s, with planning estimates of
+  ≈23 min for Level 3 and ≈3.8 h for Level 4. The final measured runs were
+  faster: 20 min 41 s for 1,003 Level 3 tables and 2 h 35 min for 9,026 new
+  Level 4 tables (about 0.97 new tables/s).
 - `wtb probe --check` passes for the generated demo tables.
 - Live-API spot check: `Bread -> Wheat` is a real direct link; sampled
   shortest paths validated against `action=query&prop=links` before the
