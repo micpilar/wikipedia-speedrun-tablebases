@@ -93,6 +93,8 @@
 - Final table max-distance histogram: 4: 2, 5: 7,366, 6: 2,661; mean distance
   **3.0531**; every table has 7,258,517 reachable / 2,181 unreachable.
 - Per-table BFS time: mean 8.36 s, median 8.09 s, range 4.95–20.25 s.
+- Final wall time: Level 3 **20 min 41 s** for 1,003 tables; Level 4
+  **2 h 35 min** for 9,026 new tables (1,001 reused), about 0.97 new tables/s.
 - `scripts/verify_files.py`: 200-table integrity sample passed.
 - `wtb probe --check`: 20-ending sample passed.
 - Live-API path/link validation passed, including `Gastroenteritis` 449/449.

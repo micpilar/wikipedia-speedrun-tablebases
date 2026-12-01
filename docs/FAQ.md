@@ -95,8 +95,8 @@ from a different dump, so a rebuild cannot silently mix snapshots.
 
 Each BFS reads the reverse adjacency of every reachable node, about 715M edges
 (2.9 GB) for this graph.  Eight workers scanning simultaneously saturate the
-laptop's memory subsystem, so adding more threads does not help much.  The final Level 4 pass averaged
-about 1.1 new endings/s on this machine.
+laptop's memory subsystem, so adding more threads does not help much.  The final Level 4 pass wrote
+9,026 new tables in 2 h 35 min, about 0.97 new endings/s on this machine.
 
 ### Can I query the data without the C++ tools?
 
