@@ -18,6 +18,7 @@ fi
 mkdir -p "$GRAPH" "$ROOT/logs"
 cd "$ROOT"
 make -j"$THREADS"
-echo "building graph for snapshot $DATE with $THREADS threads"
+LOG="${LOG:-$ROOT/logs/build.log}"
+echo "building graph for snapshot $DATE with $THREADS threads; log: $LOG"
 ./wtb build --dumps "$DUMPS" --out "$GRAPH" --threads "$THREADS" --date "$DATE" \
-  2>&1 | tee "$ROOT/logs/build.log"
+  2>&1 | tee -a "$LOG"

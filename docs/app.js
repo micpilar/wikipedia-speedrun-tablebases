@@ -54,6 +54,9 @@ const SITE_BASE = trimSlash(
 const DATASET_BASE = trimSlash(
   qsp.get('dataset') || (LOCAL ? new URL('../', location.href).href : HF_DATASET)
 );
+const DIFF_BASE = trimSlash(
+  qsp.get('diffs') || (LOCAL ? new URL('../diffs/', location.href).href : DATASET_BASE + '/diffs')
+);
 
 const state = {
   lastView: null,
@@ -75,6 +78,12 @@ const state = {
   routes: { view: 'probe', params: new URLSearchParams() },
   endingsView: { q: '', sort: 'title', page: 0 },
   layers: { end: null, layer: 1, page: 0, ids: null, titles: new Map(), filter: '' },
+  unreachable: null,
+  random: { current: null, seq: 0 },
+  compare: null,
+  compareMap: new Map(),
+  diffs: new Map(),
+  compareScan: new Map(),
 };
 
 const el = {
@@ -105,6 +114,15 @@ const el = {
   layersEnd: $('#layers-end-input'),
   layersEndMenu: $('#layers-end-menu'),
   layersContent: $('#layers-content'),
+  randomStage: $('#random-stage'),
+  randomNote: $('#random-note'),
+  randomHeadStats: $('#random-head-stats'),
+  compareForm: $('#compare-form'),
+  compareEnd: $('#compare-end-input'),
+  compareEndMenu: $('#compare-end-menu'),
+  compareContent: $('#compare-content'),
+  compareHeadStats: $('#compare-head-stats'),
+  compareLede: $('#compare-lede'),
   aboutStats: $('#about-stats'),
   aboutHist: $('#about-hist'),
   aboutHeadStats: $('#about-head-stats'),
@@ -215,6 +233,9 @@ async function loadCore() {
     }
     el.snapshot.textContent = manifest.snapshot;
     document.title = 'WikiSpeed Tablebases — ' + manifest.snapshot;
+    for (const node of $$('[data-snapshot]')) node.textContent = manifest.snapshot;
+    const desc = document.querySelector('meta[name="description"]');
+    if (desc) desc.setAttribute('content', `Probe precomputed shortest-path tablebases for the Wikipedia speedrun game. ${fmt(manifest.endings)} endings, ${fmt(manifest.articles)} articles, every click measured backwards from the ${manifest.snapshot} English Wikipedia dump.`);
   } finally {
     taskEnd();
   }
@@ -269,6 +290,26 @@ async function getTitles(ids) {
     const c = Math.floor(id / index.chunk_nodes);
     return chunks.get(c).byIdx.get(id) || `(node ${id})`;
   });
+}
+
+async function getUnreachable() {
+  if (state.unreachable) return state.unreachable;
+  const raw = await fetchBytes(`${SITE_BASE}/unreachable.json.gz`);
+  const data = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
+  state.unreachable = { set: new Set(data.ids), count: data.count, source: data.source };
+  return state.unreachable;
+}
+
+async function pickRandomAnalyzed() {
+  const un = await getUnreachable();
+  const n = state.manifest.articles;
+  for (let tries = 0; tries < 1000; tries++) {
+    const idx = Math.floor(Math.random() * n);
+    if (un.set.has(idx)) continue;
+    const [title] = await getTitles([idx]);
+    return { idx, title };
+  }
+  throw new Error('Could not find a reachable article.');
 }
 
 async function getPageidBucket(b) {
@@ -370,6 +411,88 @@ async function loadTablebase(idx) {
   const tb = parseWtd(buf, idx);
   lru(state.tb, idx, tb, 4);
   return tb;
+}
+
+const WDX_HEADER_SIZE = 44;
+
+function parseWdx(buf, expectedIdx) {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+  if (magic !== 'WTDX') throw new Error('Bad comparison header');
+  const version = dv.getUint32(4, true);
+  const n = dv.getUint32(8, true);
+  const target = dv.getUint32(12, true);
+  const oldTarget = dv.getUint32(16, true);
+  const flags = dv.getUint8(24);
+  const usize = Number(dv.getBigUint64(28, true));
+  const csize = Number(dv.getBigUint64(36, true));
+  if (version !== 1) throw new Error('Unsupported comparison version');
+  if (target !== expectedIdx) throw new Error('Comparison target does not match the ending');
+  if (n !== state.manifest.articles) throw new Error('Comparison was built for a different graph');
+  const payload = buf.subarray(WDX_HEADER_SIZE, WDX_HEADER_SIZE + csize);
+  if (payload.length !== csize) throw new Error('Truncated comparison payload');
+  const delta = flags & 1 ? zstd(payload) : payload;
+  if (delta.length !== n) throw new Error('Bad comparison array length');
+  return { delta, oldTarget };
+}
+
+async function loadDiff(idx) {
+  if (state.diffs.has(idx)) {
+    const v = state.diffs.get(idx);
+    state.diffs.delete(idx);
+    state.diffs.set(idx, v);
+    return v;
+  }
+  const path = `${DIFF_BASE}/${hex2(idx)}/${idx}.wdx`;
+  const buf = await fetchBytes(path);
+  const diff = parseWdx(buf, idx);
+  lru(state.diffs, idx, diff, 6);
+  return diff;
+}
+
+async function getCompareData() {
+  if (state.compare) return state.compare.missing ? null : state.compare;
+  if (!state.manifest?.compare || !state.manifest.compare_file) {
+    state.compare = { missing: true };
+    return null;
+  }
+  try {
+    const raw = await fetchBytes(`${SITE_BASE}/${state.manifest.compare_file}`);
+    const data = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
+    state.compare = data;
+    state.compareMap = new Map((data.rows || []).map((r) => [r.i, r]));
+    return data;
+  } catch (e) {
+    state.compare = { missing: true };
+    return null;
+  }
+}
+
+function compareDecode(byte, newDist) {
+  if (byte === 254) return { old: null, kind: 'new', delta: null };
+  if (byte === 255) {
+    return newDist === 255
+      ? { old: 255, kind: 'same', delta: null }
+      : { old: 255, kind: 'became-reachable', delta: null };
+  }
+  if (byte >= 100) return { old: byte - 100, kind: 'became-unreachable', delta: null };
+  const old = byte === 0 ? newDist : byte;
+  if (old === 255) return { old: 255, kind: 'same', delta: null };
+  if (newDist === 255) return { old, kind: 'became-unreachable', delta: null };
+  const delta = newDist - old;
+  const kind = delta === 0 ? 'same' : delta < 0 ? 'faster' : 'slower';
+  return { old, kind, delta };
+}
+
+function compareLabel(kind) {
+  return {
+    faster: 'faster',
+    slower: 'slower',
+    same: 'unchanged',
+    new: 'new article',
+    'became-reachable': 'newly reachable',
+    'became-unreachable': 'became unreachable',
+  }[kind] || kind;
 }
 
 async function getForwardIndex() {
@@ -517,10 +640,10 @@ async function resolveStart(raw) {
       if (idx !== null) return { idx, title: canonical, pageid: pid };
       const local = await localTitleLookup(canonical);
       if (local) return { ...local, pageid: pid };
-      throw new Error(`“${canonical}” is not in the 2026-11-01 snapshot. It may have been created afterwards.`);
+      throw new Error(`“${canonical}” is not in the ${state.manifest?.snapshot || 'current'} snapshot. It may have been created afterwards.`);
     }
   } catch (e) {
-    if (e.message && e.message.includes('not in the 2026-11-01 snapshot')) throw e;
+    if (e.message && e.message.includes('is not in the ') && e.message.includes(' snapshot.')) throw e;
     // Network / API failure: fall through to the local title index.
   }
   const local = await localTitleLookup(title);
@@ -535,7 +658,7 @@ function showToastError(e) {
 }
 
 function setView(view) {
-  const views = ['probe', 'endings', 'layers', 'about'];
+  const views = ['probe', 'endings', 'layers', 'random', 'compare', 'about'];
   if (!views.includes(view)) view = 'probe';
   for (const v of views) {
     const node = document.getElementById('view-' + v);
@@ -556,7 +679,7 @@ function navigate(view, params = {}, replace = false) {
 function parseHash() {
   const h = location.hash.replace(/^#\/?/, '');
   const [v, q = ''] = h.split('?');
-  const view = ['probe', 'endings', 'layers', 'about'].includes(v) ? v : 'probe';
+  const view = ['probe', 'endings', 'layers', 'random', 'compare', 'about'].includes(v) ? v : 'probe';
   return { view, params: new URLSearchParams(q) };
 }
 
@@ -660,7 +783,7 @@ function endingItems(q) {
   return [...starts, ...contains].slice(0, 9).map((e) => ({ title: e.t, sub: `${fmt(e.c[1])} direct links · max ${e.d}`, row: e }));
 }
 
-let startCombo, endCombo, layersEndCombo;
+let startCombo, endCombo, layersEndCombo, compareEndCombo;
 
 function setupCombos() {
   startCombo = makeCombo({
@@ -688,6 +811,17 @@ function setupCombos() {
     empty: 'No precomputed ending matches.',
     getItems: async (q) => endingItems(q),
     onSelect: (item) => { el.layersEnd.value = item.title; },
+  });
+  compareEndCombo = makeCombo({
+    input: el.compareEnd,
+    menu: el.compareEndMenu,
+    empty: 'No precomputed ending matches.',
+    getItems: async (q) => endingItems(q),
+    onSelect: (item) => {
+      el.compareEnd.value = item.title;
+      setView('compare');
+      navigate('compare', { end: item.title });
+    },
   });
 }
 
@@ -762,7 +896,7 @@ function resultHtml(res) {
   const cls = distClass(d);
   const sentence =
     d === UNREACHABLE
-      ? `${esc(start.title)} cannot reach ${esc(end.t)} in the 2026-11-01 snapshot.`
+      ? `${esc(start.title)} cannot reach ${esc(end.t)} in the ${esc(state.manifest.snapshot)} snapshot.`
       : d === 0
       ? `${esc(start.title)} is the ending itself.`
       : d === 1
@@ -823,10 +957,12 @@ function resultHtml(res) {
       <div class="result-actions">
         <button class="ghost-btn" type="button" data-action="copy-path"><svg><use href="#i-copy"/></svg> Copy path</button>
         <button class="ghost-btn" type="button" data-action="copy-link"><svg><use href="#i-share"/></svg> Share</button>
+        <button class="ghost-btn" type="button" data-action="compare"><svg><use href="#i-compare"/></svg> Compare snapshots</button>
         <button class="ghost-btn" type="button" data-action="random-start"><svg><use href="#i-random"/></svg> Random start</button>
         <a class="ghost-btn" href="${wikiUrl(end.t)}" target="_blank" rel="noopener"><svg><use href="#i-external"/></svg> Ending</a>
       </div>
     </div>
+    <div id="compare-slot"></div>
     ${pathHtml}
     <div class="result-grid">
       ${chartHtml(end, tb.counts, tb.max)}
@@ -841,6 +977,50 @@ function resultHtml(res) {
   </div>`;
 }
 
+async function showResultComparison(res) {
+  const slot = $('#compare-slot');
+  if (!slot) return;
+  if (slot.dataset.state === 'shown') {
+    slot.hidden = !slot.hidden;
+    return;
+  }
+  if (!state.manifest.previous_snapshot) {
+    slot.innerHTML = `<div class="compare-inline"><p>No previous snapshot is available for comparison.</p></div>`;
+    return;
+  }
+  slot.dataset.state = 'loading';
+  slot.innerHTML = `<div class="compare-inline"><div class="compare-loading"><div class="spinner"></div><span>Loading the ${esc(state.manifest.previous_snapshot || 'previous')} distance…</span></div></div>`;
+  try {
+    const diff = await loadDiff(res.end.i);
+    const c = compareDecode(diff.delta[res.start.idx], res.d);
+    const oldText = c.old === null ? 'not in Nov' : c.old === 255 ? '∞' : String(c.old);
+    const newText = res.d === UNREACHABLE ? '∞' : String(res.d);
+    const deltaText = c.delta === null
+      ? compareLabel(c.kind)
+      : c.delta === 0
+      ? 'no change'
+      : `${c.delta < 0 ? '−' : '+'}${Math.abs(c.delta)} click${Math.abs(c.delta) === 1 ? '' : 's'} ${c.delta < 0 ? 'faster' : 'slower'}`;
+    const tone = c.kind === 'faster' ? 'good' : c.kind === 'slower' ? 'bad' : c.kind === 'same' ? '' : 'warn';
+    const comparable = c.old !== null && c.old !== 255 && res.d !== UNREACHABLE;
+    slot.dataset.state = 'shown';
+    slot.innerHTML = `<div class="compare-inline">
+      <div class="compare-inline-head">
+        <span class="section-label">Snapshot comparison</span>
+        <span class="badge ${tone}">${esc(deltaText)}</span>
+      </div>
+      <div class="compare-inline-body">
+        <div class="compare-side"><span>${esc(state.manifest.previous_snapshot)}</span><strong>${oldText}</strong><small>clicks</small></div>
+        <span class="compare-arrow"><svg><use href="#i-arrow"/></svg></span>
+        <div class="compare-side"><span>${esc(state.manifest.snapshot)}</span><strong>${newText}</strong><small>clicks</small></div>
+        <div class="compare-inline-note">${comparable ? 'Matched by Wikipedia page ID.' : 'The article or its distance changed state between snapshots.'} <a href="#/compare?end=${encodeURIComponent(res.end.t)}">See all jumps for this ending →</a></div>
+      </div>
+    </div>`;
+  } catch (e) {
+    slot.dataset.state = '';
+    slot.innerHTML = `<div class="compare-inline"><p>Could not load the previous comparison: ${esc(e.message || String(e))}</p></div>`;
+  }
+}
+
 function bindResult(res) {
   const { start, end, d, path, titles } = res;
   $$('#result [data-action]').forEach((btn) => {
@@ -851,6 +1031,8 @@ function bindResult(res) {
         copyText(text);
       } else if (action === 'copy-link') {
         copyText(location.href);
+      } else if (action === 'compare') {
+        await showResultComparison(res);
       } else if (action === 'random-start') {
         const min = Math.max(2, d === UNREACHABLE ? 3 : d);
         try {
@@ -961,6 +1143,364 @@ async function randomChallenge() {
   }
 }
 
+/* ------------------------------------------------------------------ random view */
+function renderRandomStats() {
+  const m = state.manifest;
+  if (!el.randomHeadStats || !m) return;
+  el.randomHeadStats.innerHTML = statCards([
+    [fmt(m.reachable), 'reachable articles'],
+    [fmt(m.unreachable), 'excluded nodes'],
+    [fmt(m.endings), 'endings'],
+    [m.snapshot, 'snapshot'],
+  ]);
+}
+
+function randomArticleHtml(a) {
+  return `<div class="random-result">
+    <div class="random-result-head">
+      <div class="random-orb"><svg><use href="#i-random"/></svg></div>
+      <div class="random-copy">
+        <div class="eyebrow">Random analyzed article <span class="random-node">node ${fmt(a.idx)}</span></div>
+        <h2 class="random-title">${esc(a.title)}</h2>
+        <div class="result-badges">
+          <span class="badge good"><svg><use href="#i-check"/></svg> analyzed in the snapshot</span>
+          <span class="badge">finite distance to all ${fmt(state.manifest.endings)} endings</span>
+          <span class="badge">namespace 0</span>
+        </div>
+      </div>
+    </div>
+    <div class="random-actions">
+      <button class="primary-btn small" type="button" data-random="use"><svg><use href="#i-target"/></svg> Use as start</button>
+      <button class="ghost-btn" type="button" data-random="challenge"><svg><use href="#i-arrow"/></svg> Make a challenge</button>
+      <button class="ghost-btn" type="button" data-random="again"><svg><use href="#i-random"/></svg> Generate another</button>
+      <button class="ghost-btn" type="button" data-random="copy"><svg><use href="#i-copy"/></svg> Copy title</button>
+      <a class="ghost-btn" href="${wikiUrl(a.title)}" target="_blank" rel="noopener"><svg><use href="#i-external"/></svg> Open on Wikipedia</a>
+    </div>
+  </div>`;
+}
+
+function randomErrorHtml(message) {
+  return `<div class="error-card"><svg><use href="#i-warning"/></svg><div><h3>Could not generate an article</h3><p>${esc(message)}</p><button class="ghost-btn" type="button" data-random="again">Try again</button></div></div>`;
+}
+
+async function generateRandomArticle() {
+  const seq = ++state.random.seq;
+  el.randomStage.innerHTML = `<div class="random-loading"><div class="spinner"></div><p>Picking a random analyzed article…</p></div>`;
+  try {
+    const article = await pickRandomAnalyzed();
+    if (seq !== state.random.seq) return;
+    state.random.current = article;
+    paintRandomArticle(article);
+    navigate('random', { article: article.title }, true);
+  } catch (e) {
+    if (seq === state.random.seq) el.randomStage.innerHTML = randomErrorHtml(e.message || String(e));
+  }
+}
+
+function paintRandomArticle(article) {
+  state.random.current = article;
+  el.randomStage.innerHTML = randomArticleHtml(article);
+}
+
+async function renderRandomView(articleParam = null) {
+  renderRandomStats();
+  if (articleParam) {
+    if (state.random.current && state.random.current.title === articleParam) {
+      paintRandomArticle(state.random.current);
+      return;
+    }
+    try {
+      const un = await getUnreachable();
+      const row = await localTitleLookup(articleParam);
+      if (!row) throw new Error(`“${articleParam}” is not in the ${state.manifest?.snapshot || 'current'} snapshot.`);
+      if (un.set.has(row.idx)) throw new Error(`“${row.title}” has no path to the precomputed endings.`);
+      paintRandomArticle({ idx: row.idx, title: row.title });
+    } catch (e) {
+      el.randomStage.innerHTML = randomErrorHtml(e.message || String(e));
+    }
+    return;
+  }
+  if (state.random.current) {
+    paintRandomArticle(state.random.current);
+    return;
+  }
+  await generateRandomArticle();
+}
+
+async function randomAction(action) {
+  const a = state.random.current;
+  if (action === 'again') {
+    await generateRandomArticle();
+    return;
+  }
+  if (!a) return;
+  if (action === 'copy') {
+    await copyText(a.title);
+  } else if (action === 'use') {
+    setInput(el.start, a.title);
+    el.startHint.textContent = `analyzed article · node ${fmt(a.idx)}`;
+    navigate('probe', { start: a.title });
+    setTimeout(() => el.end.focus(), 120);
+    toast('Pick an ending for this article');
+  } else if (action === 'challenge') {
+    const end = state.endings[Math.floor(Math.random() * state.endings.length)];
+    setInput(el.start, a.title);
+    setInput(el.end, end.t);
+    navigate('probe', { start: a.title, end: end.t, seed: Math.floor(Math.random() * 1e9) });
+  }
+}
+
+/* ------------------------------------------------------------------ compare view */
+function signedMean(v) {
+  return `${v > 0 ? '+' : ''}${v.toFixed(3)}`;
+}
+
+function renderCompareHead(data) {
+  if (!el.compareHeadStats) return;
+  if (!data) {
+    el.compareHeadStats.innerHTML = statCards([
+      ['—', 'previous snapshot'],
+      ['—', 'current snapshot'],
+      ['—', 'distance changes'],
+      ['—', 'endings compared'],
+    ]);
+    return;
+  }
+  el.compareHeadStats.innerHTML = statCards([
+    [fmt(data.old_articles), 'articles in ' + data.old_snapshot],
+    [fmt(data.new_articles), 'articles in ' + data.new_snapshot],
+    [compact(data.totals.c), 'changed distances'],
+    [fmt(data.endings), 'endings compared'],
+  ]);
+  if (el.compareLede) {
+    el.compareLede.innerHTML = `Every ending was recomputed from the <strong>${esc(data.new_snapshot)}</strong> dump and matched to <strong>${esc(data.old_snapshot)}</strong> by Wikipedia page ID. Pick an ending to see how many articles got closer, how many got farther, and the biggest individual jumps.`;
+  }
+}
+
+function compareOverviewHtml(data) {
+  const rows = data.rows
+    .slice()
+    .sort((a, b) => Math.abs(b.md) - Math.abs(a.md) || (b.f + b.s) - (a.f + a.s))
+    .slice(0, 10);
+  const list = rows
+    .map((r) => `<button class="compare-row" type="button" data-compare-end="${esc(r.t)}">
+      <span class="compare-row-title">${esc(r.t)}<small>${fmt(r.cr)} common reachable article${r.cr === 1 ? '' : 's'}</small></span>
+      <span class="compare-row-means"><b>${r.mo.toFixed(3)}</b><svg><use href="#i-arrow"/></svg><b>${r.mn.toFixed(3)}</b></span>
+      <span class="delta-chip ${r.md < 0 ? 'good' : r.md > 0 ? 'bad' : ''}">${signedMean(r.md)}</span>
+      <span class="compare-row-counts">${compact(r.f)} faster · ${compact(r.s)} slower</span>
+    </button>`)
+    .join('');
+  return `<div class="panel compare-panel">
+    <div class="panel-head">
+      <div><h3>Endings that moved the most</h3><p>Mean distance over articles that are reachable in both snapshots. Negative means the December dump is closer.</p></div>
+      <span class="badge">${esc(data.old_snapshot)} → ${esc(data.new_snapshot)}</span>
+    </div>
+    <div class="compare-list">${list}</div>
+    <div class="compare-footnote">
+      <span><b>${fmt(data.added)}</b> articles added</span>
+      <span><b>${fmt(data.removed)}</b> removed</span>
+      <span><b>${compact(data.totals.f)}</b> article distances became shorter</span>
+      <span><b>${compact(data.totals.s)}</b> became longer</span>
+      <span>Pick any ending above, or search for one.</span>
+    </div>
+  </div>`;
+}
+
+function compareHistHtml(row) {
+  const hist = row.dh || {};
+  const entries = Object.entries(hist)
+    .map(([k, v]) => [Number(k), v])
+    .filter(([k, v]) => v > 0)
+    .sort((a, b) => a[0] - b[0]);
+  if (!entries.length) {
+    return `<div class="links-empty">${row.c ? 'Every change is larger than 10 clicks.' : 'Distances are identical in both snapshots for this ending.'}</div>`;
+  }
+  const max = Math.max(...entries.map(([, v]) => v));
+  return `<div class="jump-hist">${entries
+    .map(([d, n]) => {
+      const w = Math.max(2, Math.round((100 * Math.log10(n + 1)) / Math.log10(max + 1)));
+      return `<div class="hist-row">
+        <span class="hist-key ${d < 0 ? 'good' : d > 0 ? 'bad' : ''}">${d > 0 ? '+' : ''}${d}</span>
+        <span class="hist-track"><i class="${d < 0 ? 'good' : d > 0 ? 'bad' : ''}" style="width:${w}%"></i></span>
+        <span class="hist-count">${compact(n)}</span>
+      </div>`;
+    })
+    .join('')}</div>
+    <p class="compare-note-small">Negative means fewer clicks in ${esc(state.compare.new_snapshot)}. Bars use a log scale.</p>`;
+}
+
+function compareEndingHtml(row) {
+  const oldSnap = state.compare.old_snapshot;
+  const newSnap = state.compare.new_snapshot;
+  const delta = row.md;
+  const tone = delta < 0 ? 'good' : delta > 0 ? 'bad' : '';
+  const oldReach = row.or;
+  const newReach = row.nr;
+  return `<div class="compare-ending">
+    <div class="panel compare-hero">
+      <div class="compare-hero-main">
+        <div class="eyebrow">Ending comparison</div>
+        <h2>${esc(row.t)}</h2>
+        <div class="result-badges">
+          <span class="badge">${fmt(row.cr)} common reachable</span>
+          <span class="badge ${row.a ? 'warn' : ''}">${fmt(row.a)} new article${row.a === 1 ? '' : 's'}</span>
+          <span class="badge ${row.bu ? 'warn' : ''}">${fmt(row.bu)} became unreachable</span>
+          <span class="badge ${row.br ? 'good' : ''}">${fmt(row.br)} became reachable</span>
+        </div>
+      </div>
+      <div class="compare-means">
+        <div class="compare-mean"><span>${esc(oldSnap)}</span><strong>${row.mo.toFixed(3)}</strong><small>mean clicks</small></div>
+        <span class="compare-arrow"><svg><use href="#i-arrow"/></svg></span>
+        <div class="compare-mean"><span>${esc(newSnap)}</span><strong>${row.mn.toFixed(3)}</strong><small>mean clicks</small></div>
+        <span class="badge ${tone}">${signedMean(delta)} mean</span>
+      </div>
+    </div>
+    <div class="compare-stat-grid">
+      <div><strong class="good">${compact(row.f)}</strong><span>articles got closer</span></div>
+      <div><strong class="bad">${compact(row.s)}</strong><span>articles got farther</span></div>
+      <div><strong>${compact(row.u)}</strong><span>unchanged</span></div>
+      <div><strong>${fmt(oldReach)}</strong><span>reachable in ${esc(oldSnap)}</span></div>
+      <div><strong>${fmt(newReach)}</strong><span>reachable in ${esc(newSnap)}</span></div>
+    </div>
+    <div class="compare-grid">
+      <div class="panel">
+        <div class="panel-head"><div><h3>Distance changes</h3><p>How many articles moved by each number of clicks.</p></div></div>
+        ${compareHistHtml(row)}
+      </div>
+      <div class="panel">
+        <div class="panel-head"><div><h3>Biggest article jumps</h3><p>Ranked by absolute distance change between the two dumps.</p></div><span class="badge" id="compare-jump-status">scanning…</span></div>
+        <div id="compare-jumps" class="compare-jumps"><div class="random-loading small"><div class="spinner"></div><p>Scanning ${fmt(row.nr)} articles…</p></div></div>
+      </div>
+    </div>
+    <div class="compare-actions">
+      <a class="ghost-btn" href="#/probe?end=${encodeURIComponent(row.t)}"><svg><use href="#i-target"/></svg> Probe this ending</a>
+      <button class="ghost-btn" type="button" data-compare-overview><svg><use href="#i-arrow"/></svg> All endings</button>
+    </div>
+  </div>`;
+}
+
+function pushTop(list, item, limit = 6) {
+  list.push(item);
+  list.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+  if (list.length > limit) list.pop();
+}
+
+async function scanCompare(row) {
+  if (state.compareScan.has(row.i)) {
+    const v = state.compareScan.get(row.i);
+    state.compareScan.delete(row.i);
+    state.compareScan.set(row.i, v);
+    return v;
+  }
+  const [tb, diff] = await Promise.all([loadTablebase(row.i), loadDiff(row.i)]);
+  const faster = [], slower = [], added = [], reached = [], lost = [];
+  for (let i = 0; i < diff.delta.length; i++) {
+    const byte = diff.delta[i];
+    if (byte === 0) continue;
+    const c = compareDecode(byte, tb.dist[i]);
+    const item = { i, old: c.old, new: tb.dist[i], delta: c.delta, kind: c.kind };
+    if (c.kind === 'faster') pushTop(faster, item);
+    else if (c.kind === 'slower') pushTop(slower, item);
+    else if (c.kind === 'new' && added.length < 6) added.push(item);
+    else if (c.kind === 'became-reachable' && reached.length < 6) reached.push(item);
+    else if (c.kind === 'became-unreachable' && lost.length < 6) lost.push(item);
+  }
+  const ids = [...faster, ...slower, ...added, ...reached, ...lost].map((x) => x.i);
+  const titles = ids.length ? await getTitles(ids) : [];
+  let k = 0;
+  for (const list of [faster, slower, added, reached, lost]) {
+    for (const item of list) item.title = titles[k++];
+  }
+  const result = { faster, slower, added, reached, lost };
+  lru(state.compareScan, row.i, result, 3);
+  return result;
+}
+
+function jumpRowsHtml(items, row, tone) {
+  return items
+    .map((x) => {
+      const oldText = x.old === null ? '—' : x.old === 255 ? '∞' : String(x.old);
+      const newText = x.new === 255 ? '∞' : String(x.new);
+      const label = x.delta === null ? compareLabel(x.kind) : `${x.delta < 0 ? '−' : '+'}${Math.abs(x.delta)}`;
+      return `<button class="jump-row" type="button" data-probe-start="${esc(x.title)}" data-probe-end="${esc(row.t)}">
+        <span class="jump-title">${esc(x.title)}</span>
+        <span class="jump-values"><b>${oldText}</b><svg><use href="#i-arrow"/></svg><b>${newText}</b></span>
+        <span class="badge ${tone}">${label}</span>
+      </button>`;
+    })
+    .join('');
+}
+
+async function renderCompareJumps(row) {
+  const slot = $('#compare-jumps');
+  if (!slot) return;
+  const status = $('#compare-jump-status');
+  try {
+    const scan = await scanCompare(row);
+    if (state.routes.view !== 'compare' || state.routes.params.get('end') !== row.t) return;
+    const blocks = [
+      scan.faster.length ? `<div class="jump-group"><div class="section-label"><h4>Got closer</h4><span class="aside">${compact(row.f)} article${row.f === 1 ? '' : 's'}</span></div>${jumpRowsHtml(scan.faster, row, 'good')}</div>` : '',
+      scan.slower.length ? `<div class="jump-group"><div class="section-label"><h4>Got farther</h4><span class="aside">${compact(row.s)} article${row.s === 1 ? '' : 's'}</span></div>${jumpRowsHtml(scan.slower, row, 'bad')}</div>` : '',
+      scan.added.length ? `<div class="jump-group"><div class="section-label"><h4>New since ${esc(state.compare.old_snapshot)}</h4><span class="aside">${fmt(row.a)} article${row.a === 1 ? '' : 's'}</span></div>${jumpRowsHtml(scan.added, row, 'warn')}</div>` : '',
+      scan.reached.length ? `<div class="jump-group"><div class="section-label"><h4>Newly reachable</h4><span class="aside">${fmt(row.br)} article${row.br === 1 ? '' : 's'}</span></div>${jumpRowsHtml(scan.reached, row, 'good')}</div>` : '',
+      scan.lost.length ? `<div class="jump-group"><div class="section-label"><h4>Became unreachable</h4><span class="aside">${fmt(row.bu)} article${row.bu === 1 ? '' : 's'}</span></div>${jumpRowsHtml(scan.lost, row, 'bad')}</div>` : '',
+    ].filter(Boolean);
+    slot.innerHTML = blocks.join('') || '<div class="links-empty">No distance changes for this ending.</div>';
+    if (status) status.textContent = 'exact diff';
+    $$('.jump-row[data-probe-start]', slot).forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        setView('probe');
+        setInput(el.start, btn.dataset.probeStart);
+        setInput(el.end, btn.dataset.probeEnd);
+        await runProbe({ start: btn.dataset.probeStart, end: btn.dataset.probeEnd });
+      });
+    });
+  } catch (e) {
+    if (status) status.textContent = 'unavailable';
+    if (slot) slot.innerHTML = `<div class="links-empty">Could not load the comparison table: ${esc(e.message || String(e))}</div>`;
+  }
+}
+
+async function renderCompareView(endParam = null) {
+  const data = await getCompareData();
+  renderCompareHead(data);
+  if (!data) {
+    el.compareContent.innerHTML = `<div class="empty-result slim">
+      <div class="empty-graphic"><svg><use href="#i-compare"/></svg></div>
+      <div><h2>No comparison data yet.</h2><p>${state.manifest.previous_snapshot ? `The ${esc(state.manifest.previous_snapshot)} → ${esc(state.manifest.snapshot)} diff has not been published.` : 'This is the first published snapshot, so there is nothing to compare.'}</p></div>
+    </div>`;
+    return;
+  }
+  if (!endParam) {
+    el.compareContent.innerHTML = compareOverviewHtml(data);
+    bindCompareRows();
+    return;
+  }
+  const e = findEnding(endParam);
+  const row = e ? state.compareMap.get(e.i) : null;
+  if (!row) {
+    el.compareContent.innerHTML = `<div class="error-card"><svg><use href="#i-warning"/></svg><div><h3>Ending not found in the comparison</h3><p>“${esc(endParam)}” is not one of the compared endings.</p><button class="ghost-btn" type="button" data-compare-overview>Back to all endings</button></div></div>`;
+    bindCompareRows();
+    return;
+  }
+  el.compareEnd.value = row.t;
+  el.compareContent.innerHTML = compareEndingHtml(row);
+  bindCompareRows();
+  await renderCompareJumps(row);
+}
+
+function bindCompareRows() {
+  $$('[data-compare-end]', el.compareContent).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setView('compare');
+      navigate('compare', { end: btn.dataset.compareEnd });
+    });
+  });
+  $$('[data-compare-overview]', el.compareContent).forEach((btn) => {
+    btn.addEventListener('click', () => navigate('compare', {}));
+  });
+}
+
 /* ------------------------------------------------------------------ endings view */
 function filteredEndings() {
   const q = state.endingsView.q.trim().toLowerCase();
@@ -968,10 +1508,13 @@ function filteredEndings() {
   if (q) rows = rows.filter((r) => r.t.toLowerCase().includes(q));
   const sort = state.endingsView.sort;
   rows = rows.slice();
+  const deltaOf = (e) => state.compareMap.get(e.i)?.md ?? 0;
   if (sort === 'max-desc') rows.sort((a, b) => b.d - a.d || a.t.localeCompare(b.t, 'en'));
   else if (sort === 'layer1-desc') rows.sort((a, b) => b.c[1] - a.c[1] || a.t.localeCompare(b.t, 'en'));
   else if (sort === 'mean-desc') rows.sort((a, b) => b.m - a.m || a.t.localeCompare(b.t, 'en'));
   else if (sort === 'size-desc') rows.sort((a, b) => b.b - a.b || a.t.localeCompare(b.t, 'en'));
+  else if (sort === 'delta-asc') rows.sort((a, b) => deltaOf(a) - deltaOf(b) || a.t.localeCompare(b.t, 'en'));
+  else if (sort === 'delta-desc') rows.sort((a, b) => deltaOf(b) - deltaOf(a) || a.t.localeCompare(b.t, 'en'));
   else rows.sort((a, b) => a.t.localeCompare(b.t, 'en'));
   return rows;
 }
@@ -983,16 +1526,25 @@ function renderEndings() {
   const page = state.endingsView.page;
   const slice = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   el.endingsCount.textContent = `${fmt(rows.length)} ending${rows.length === 1 ? '' : 's'}`;
+  const hasCompare = !!state.compare && !state.compare.missing;
   el.endingsTable.innerHTML = slice
-    .map((e, i) => `<tr data-idx="${e.i}" tabindex="0">
+    .map((e, i) => {
+      const cmp = state.compareMap.get(e.i);
+      const md = cmp ? cmp.md : null;
+      const deltaCell = !hasCompare ? '<span class="muted">—</span>' : cmp
+        ? `<button class="delta-chip ${md < 0 ? 'good' : md > 0 ? 'bad' : ''}" type="button" data-cmp="${e.i}" title="Mean distance ${md < 0 ? 'decreased' : md > 0 ? 'increased' : 'unchanged'} vs the previous dump">${signedMean(md)}</button>`
+        : '<span class="delta-chip warn">new</span>';
+      return `<tr data-idx="${e.i}" tabindex="0">
       <td class="num">${fmt(page * PAGE_SIZE + i + 1)}</td>
       <td><span class="end-title">${esc(e.t)}<small>node ${e.i} · page ${e.p}</small></span></td>
       <td class="num"><span class="dist-badge ${distClass(e.d)}">${e.d}</span></td>
       <td class="num">${fmt(e.c[1])}</td>
       <td class="num">${e.m.toFixed(2)}</td>
+      <td class="num">${deltaCell}</td>
       <td class="num">${bytes(e.b)}</td>
       <td class="row-action"><button class="row-probe" type="button" data-idx="${e.i}">Probe →</button></td>
-    </tr>`)
+    </tr>`;
+    })
     .join('');
   $$('tr[data-idx]', el.endingsTable).forEach((tr) => {
     tr.addEventListener('click', () => probeEndingByIndex(Number(tr.dataset.idx)));
@@ -1000,6 +1552,13 @@ function renderEndings() {
   });
   $$('.row-probe', el.endingsTable).forEach((btn) => {
     btn.addEventListener('click', (e) => { e.stopPropagation(); probeEndingByIndex(Number(btn.dataset.idx)); });
+  });
+  $$('.delta-chip[data-cmp]', el.endingsTable).forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const row = state.endings.find((r) => r.i === Number(btn.dataset.cmp));
+      if (row) { setView('compare'); navigate('compare', { end: row.t }); }
+    });
   });
   const windowStart = Math.max(0, Math.min(page - 2, totalPages - 5));
   const nums = [];
@@ -1171,6 +1730,10 @@ function renderStaticStats() {
     [fmt(m.endings), 'endings'],
     [m.mean_distance.toFixed(2), 'mean clicks'],
   ]);
+  renderRandomStats();
+  $$('[data-footer-articles]').forEach((n) => { n.textContent = fmt(m.articles); });
+  $$('[data-footer-endings]').forEach((n) => { n.textContent = fmt(m.endings); });
+  $$('[data-mean-distance]').forEach((n) => { n.textContent = m.mean_distance.toFixed(2); });
   el.aboutStats.innerHTML = [
     [fmt(m.articles), 'article nodes'],
     [compact(Number(m.graph_meta.edges || 715660733)), 'unique links'],
@@ -1231,6 +1794,7 @@ async function onRoute() {
       }
     }
   } else if (view === 'endings') {
+    await getCompareData();
     renderEndings();
   } else if (view === 'layers') {
     const e = params.get('end') || el.layersEnd.value.trim();
@@ -1242,6 +1806,10 @@ async function onRoute() {
     } else {
       el.layersContent.innerHTML = `<div class="empty-result slim"><div class="empty-graphic"><svg><use href="#i-grid"/></svg></div><div><h2>Choose an ending.</h2><p>You can also click any bar in the distance chart after a probe.</p></div></div>`;
     }
+  } else if (view === 'random') {
+    await renderRandomView(params.get('article'));
+  } else if (view === 'compare') {
+    await renderCompareView(params.get('end'));
   } else if (view === 'about') {
     // Stats are already rendered.
   }
@@ -1297,6 +1865,19 @@ function setupEvents() {
     await renderLayersView(eRow.t, 1, 0);
     navigate('layers', { end: eRow.t, layer: 1 });
   });
+  el.randomStage.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-random]');
+    if (!btn) return;
+    await randomAction(btn.dataset.random);
+  });
+  el.compareForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const row = findEnding(el.compareEnd.value);
+    if (!row) { toast('Pick one of the precomputed endings', 'error'); return; }
+    compareEndCombo?.close();
+    setView('compare');
+    navigate('compare', { end: row.t });
+  });
   window.addEventListener('hashchange', onRoute);
   document.addEventListener('keydown', (e) => {
     if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'SELECT') {
@@ -1326,6 +1907,7 @@ async function init() {
     return;
   }
   setupCombos();
+  await getCompareData();
   renderStaticStats();
   renderExamples();
   renderEndings();

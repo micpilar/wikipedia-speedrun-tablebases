@@ -7,6 +7,8 @@ small, independently fetchable shards:
     site_data/
       manifest.json          stats, chunk sizes, data URLs
       endings.json.gz        all 10,029 endings + layer counts
+      unreachable.json.gz    sorted node ids with no path to any ending
+      compare.json.gz        per-ending distance changes vs the previous dump
       titles/000.gz ...      node id -> title, 256 contiguous chunks
       titles/index.json      first title of every title chunk
       pageids/00.gz ...      page id -> node id, 256 hash buckets
@@ -19,12 +21,14 @@ Hugging Face dataset under `site/` (see scripts/publish_data.sh).
 
     python3 scripts/make_site_data.py --out site_data --workers 8
 
-Use --only titles,pageids,forward,endings to rebuild a subset.
+Use --only titles,pageids,forward,endings,unreachable,compare to rebuild a
+subset.
 """
 
 from __future__ import annotations
 
 import argparse
+import glob
 import gzip
 import json
 import mmap
@@ -36,6 +40,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tablebase import WTD, WTD_MAGIC, zstd_decompress
 
 N_TITLE_CHUNKS = 256
 N_FORWARD_CHUNKS = 4096
@@ -131,6 +138,150 @@ def build_endings(graph_dir: str, index_dir: str, out: str) -> dict:
     write_gz(path, json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode())
     log(f"endings: {len(rows)} rows, {os.path.getsize(path) / 1e6:.2f} MB gz")
     return {"rows": rows, "path": path}
+
+
+def build_unreachable(endings_dir: str, index_dir: str, out: str) -> dict:
+    """Write the node ids that have no path to any ending.
+
+    Every table in this snapshot marks the same 2,181 nodes unreachable, so one
+    table is enough.  The browser generator uses this list to sample only from
+    articles that have a finite distance to every precomputed ending.
+    """
+    rows = []
+    with open(os.path.join(index_dir, "metadata.jsonl"), encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                rows.append(json.loads(line))
+    if not rows:
+        raise ValueError("no ending metadata found")
+    row = min(rows, key=lambda r: r["target_idx"])
+    idx = row["target_idx"]
+    path = os.path.join(endings_dir, f"{idx & 0xFF:02x}", f"{idx}.wtd")
+    with open(path, "rb") as f:
+        raw = f.read(WTD.size)
+        if len(raw) != WTD.size:
+            raise ValueError(f"{path}: truncated header")
+        fields = WTD.unpack(raw)
+        (
+            magic,
+            version,
+            n,
+            target,
+            page_id,
+            max_distance,
+            flags,
+            reserved,
+            uncompressed_size,
+            compressed_size,
+            *rest,
+        ) = fields
+        payload = f.read(compressed_size)
+    if magic != WTD_MAGIC or version != 1:
+        raise ValueError(f"{path}: bad header")
+    if target != idx:
+        raise ValueError(f"{path}: target mismatch")
+    dist = zstd_decompress(payload, uncompressed_size) if flags & 1 else payload
+    if len(dist) != n:
+        raise ValueError(f"{path}: bad payload size")
+    ids = np.flatnonzero(np.frombuffer(dist, dtype=np.uint8) == 255).tolist()
+    data = {
+        "count": len(ids),
+        "source": idx,
+        "source_title": row["title"],
+        "ids": ids,
+    }
+    out_path = os.path.join(out, "unreachable.json.gz")
+    write_gz(out_path, json.dumps(data, separators=(",", ":")).encode())
+    log(
+        f"unreachable: {len(ids)} nodes from table {idx} "
+        f"({row['title']}), {os.path.getsize(out_path)} bytes gz"
+    )
+    return data
+
+
+def build_compare(diffs_dir: str, out: str, old_manifest_path: str,
+                  snapshot: str, new_mean: float) -> dict | None:
+    """Summarize per-ending distance changes between two snapshots.
+
+    ``wtb diff`` writes one small JSON next to every .wdx delta table.  This
+    function folds those into one browser-friendly file.  The .wdx files
+    themselves stay in the ``diffs/`` dataset directory and are fetched lazily
+    only when a visitor opens a comparison.
+    """
+    summary_path = os.path.join(diffs_dir, "summary.json")
+    if not exists(summary_path):
+        log("compare: no diffs/summary.json, skipping comparison data")
+        return None
+    with open(summary_path, encoding="utf-8") as f:
+        summary = json.load(f)
+    rows = []
+    for path in glob.glob(os.path.join(diffs_dir, "*", "*.json")):
+        with open(path, encoding="utf-8") as f:
+            j = json.load(f)
+        rows.append(
+            {
+                "i": j["target_idx"],
+                "oi": j["old_target_idx"],
+                "t": j["title"],
+                "p": j["page_id"],
+                "nm": j["new_max"],
+                "om": j["old_max"],
+                "nr": j["new_reachable"],
+                "or": j["old_reachable"],
+                "common": j["common"],
+                "u": j["unchanged"],
+                "f": j["faster"],
+                "s": j["slower"],
+                "c": j["changed"],
+                "a": j["old_absent"],
+                "br": j["became_reachable"],
+                "bu": j["became_unreachable"],
+                "cr": j["common_reachable"],
+                "mo": round(j["mean_old"], 6),
+                "mn": round(j["mean_new"], 6),
+                "md": round(j["mean_delta"], 6),
+                "nj": j["net_jump"],
+                "dh": j["delta_hist"],
+            }
+        )
+    rows.sort(key=lambda r: r["i"])
+    old_snapshot = ""
+    old_mean = None
+    if exists(old_manifest_path):
+        with open(old_manifest_path, encoding="utf-8") as f:
+            old_manifest = json.load(f)
+        old_snapshot = old_manifest.get("snapshot", "")
+        old_mean = old_manifest.get("mean_distance")
+    totals = {
+        key: sum(r[key] for r in rows)
+        for key in ("u", "f", "s", "c", "a", "br", "bu")
+    }
+    cr = sum(r["cr"] for r in rows)
+    totals["mean_delta"] = (
+        round(sum(r["md"] * r["cr"] for r in rows) / cr, 6) if cr else 0.0
+    )
+    data = {
+        "old_snapshot": old_snapshot or "previous",
+        "new_snapshot": snapshot,
+        "old_articles": summary["old_articles"],
+        "new_articles": summary["new_articles"],
+        "common": summary["common"],
+        "added": summary["added"],
+        "removed": summary["removed"],
+        "endings": len(rows),
+        "old_mean_distance": old_mean,
+        "new_mean_distance": new_mean,
+        "totals": totals,
+        "rows": rows,
+    }
+    path = os.path.join(out, "compare.json.gz")
+    write_gz(path, json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode(), level=9)
+    log(
+        f"compare: {len(rows)} endings, {totals['c']:,} changed article distances, "
+        f"{os.path.getsize(path) / 1e6:.2f} MB gz"
+    )
+    return data
 
 
 def build_title_chunks(titles: Titles, out: str, workers: int, skip: bool) -> dict:
@@ -294,14 +445,17 @@ def graph_meta(path: str) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--graph", default="graph")
+    ap.add_argument("--endings", default="endings")
     ap.add_argument("--index", default="index")
+    ap.add_argument("--diffs", default="diffs")
+    ap.add_argument("--old-manifest", default="archive/2026-11-01/site_data/manifest.json")
     ap.add_argument("--out", default="site_data")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--skip-existing", action="store_true")
     ap.add_argument(
         "--only",
-        default="endings,titles,pageids,forward",
-        help="comma separated: endings,titles,pageids,forward",
+        default="endings,titles,pageids,forward,unreachable,compare",
+        help="comma separated: endings,titles,pageids,forward,unreachable,compare",
     )
     args = ap.parse_args(argv)
     only = {x.strip() for x in args.only.split(",") if x.strip()}
@@ -314,6 +468,8 @@ def main(argv=None) -> int:
     endings = None
     if "endings" in only:
         endings = build_endings(args.graph, args.index, args.out)
+    if "unreachable" in only:
+        build_unreachable(args.endings, args.index, args.out)
     if "titles" in only:
         build_title_chunks(titles, args.out, args.workers, args.skip_existing)
     if "pageids" in only:
@@ -348,19 +504,29 @@ def main(argv=None) -> int:
     top_layer1 = sorted(rows, key=lambda r: r["c"][1], reverse=True)[:8]
     top_mean = sorted(rows, key=lambda r: r["m"])[:5]
     slowest = sorted(rows, key=lambda r: r["d"], reverse=True)[:6]
+    gm = graph_meta(os.path.join(args.graph, "meta.txt"))
+    try:
+        dump_date = int(gm.get("dump_date", "0"))
+    except ValueError:
+        dump_date = 0
+    if dump_date >= 20000101:
+        snapshot = f"{dump_date // 10000:04d}-{dump_date // 100 % 100:02d}-{dump_date % 100:02d}"
+    else:
+        snapshot = "unknown"
+    mean_distance = round(weighted_num / weighted_den, 4)
 
     manifest = {
         "name": "Wikipedia Speedrun Tablebases",
         "tagline": "Every article, every click, measured backwards.",
-        "snapshot": "2026-11-01",
-        "dump_date": 20261101,
+        "snapshot": snapshot,
+        "dump_date": dump_date,
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "articles": int(titles.n),
         "endings": len(rows),
         "endings_bytes": compressed,
         "endings_uncompressed_bytes": int(titles.n) * len(rows),
         "max_distance_histogram": hist,
-        "mean_distance": round(weighted_num / weighted_den, 4),
+        "mean_distance": mean_distance,
         "reachable": reachable,
         "unreachable": int(rows[0]["u"]),
         "top_in_degree": top_in_degree(args.graph, titles),
@@ -374,6 +540,8 @@ def main(argv=None) -> int:
         "deepest_endings": [
             {"title": r["t"], "idx": r["i"], "max": r["d"]} for r in slowest
         ],
+        "unreachable_file": "unreachable.json.gz",
+        "compare_file": "compare.json.gz",
         "chunking": {
             "title_chunks": N_TITLE_CHUNKS,
             "pageid_buckets": N_PAGEID_BUCKETS,
@@ -382,7 +550,8 @@ def main(argv=None) -> int:
         "dataset_base": DATASET_BASE,
         "data_base": DATASET_BASE + "/site",
         "endings_base": DATASET_BASE + "/endings",
-        "graph_meta": graph_meta(os.path.join(args.graph, "meta.txt")),
+        "diffs_base": DATASET_BASE + "/diffs",
+        "graph_meta": gm,
         "examples": [
             {"start": "Pizza", "end": "Moon", "label": "Pizza to the Moon"},
             {"start": "Coffee", "end": "Alstroemeria", "label": "Coffee to a flower"},
@@ -390,6 +559,24 @@ def main(argv=None) -> int:
             {"start": "Bread", "end": "Wheat", "label": "Bread to Wheat"},
         ],
     }
+    if "compare" in only:
+        compare = build_compare(
+            args.diffs, args.out, args.old_manifest, snapshot, mean_distance
+        )
+        if compare:
+            manifest["previous_snapshot"] = compare["old_snapshot"]
+            manifest["compare"] = {
+                "old_articles": compare["old_articles"],
+                "new_articles": compare["new_articles"],
+                "common": compare["common"],
+                "added": compare["added"],
+                "removed": compare["removed"],
+                "endings": compare["endings"],
+                "old_mean_distance": compare["old_mean_distance"],
+                "new_mean_distance": compare["new_mean_distance"],
+                "totals": compare["totals"],
+            }
+
     path = os.path.join(args.out, "manifest.json")
     write_atomic(path, json.dumps(manifest, ensure_ascii=False, indent=2).encode())
     log(f"manifest: {os.path.getsize(path)} bytes")

@@ -40,7 +40,9 @@ to reach that ending — one byte per article, not a heuristic.
 
 The browser probe runs entirely client-side: it fetches one ~1.2 MB table, decompresses
 it with zstd in JavaScript, and reconstructs the shortest path by walking
-the forward link graph.  No query server is involved.
+the forward link graph.  No query server is involved.  The same site can compare
+the current snapshot with the previous one: `compare.json.gz` carries the summary,
+and one small `.wdx` file per ending carries the exact per-article distance changes.
 
 ## Files
 
@@ -63,9 +65,17 @@ endings/
 site/
   manifest.json       totals, histogram, examples, hashes
   endings.json.gz     the 10,029-row ending manifest used by the browser
+  unreachable.json.gz sorted node ids with no path to any ending
+  compare.json.gz     per-ending distance changes vs the previous dump
   titles/            256 gzip title chunks + index
   pageids/           256 gzip page-id buckets for O(log n) lookup
   forward/           4096 gzip delta-coded out-link chunks + index
+
+diffs/
+  summary.json        graph-level counts for the snapshot pair
+  00/…ff/            256 shards, keyed by the *new* ending node
+  <node>.wdx          compact old-distance delta, one byte per new article
+  <node>.json         faster/slower/added/removed counts for that ending
 
 index/
   endings.tsv         one row per table: target_idx, page_id, title, maxima, bytes
@@ -140,7 +150,7 @@ is every article that links directly to it; layer `255` is unreachable.
 - **Only namespace-0 articles are nodes.**  Red links, categories, files, and other
   namespaces are excluded; duplicate and self-links are removed.
 - **This is a snapshot.**  Articles edited after 2026-11-01 can differ from the live
-  site.  The 2,181 unreachable articles are a property of this snapshot's graph,
+  site.  The published diff shows exactly which distances changed in the next dump.  The 2,181 unreachable articles are a property of this snapshot's graph,
   not a claim about all time.
 
 ## Default ending set

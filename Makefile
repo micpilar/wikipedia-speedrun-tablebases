@@ -3,7 +3,7 @@ CXXFLAGS ?= -O3 -DNDEBUG -march=native -std=c++20 -Wall -Wextra -Wno-unused-para
 LDFLAGS  ?= -pthread -fopenmp
 LDLIBS   ?= -lz -lzstd
 
-SRC := src/main.cpp src/build.cpp src/gen.cpp src/probe.cpp src/index.cpp
+SRC := src/main.cpp src/build.cpp src/gen.cpp src/probe.cpp src/index.cpp src/diff.cpp
 OBJ := $(SRC:.cpp=.o)
 
 all: wtb

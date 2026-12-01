@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>WikiSpeed Tablebases — How many clicks to Wikipedia?</title>
-<meta name="description" content="Probe precomputed shortest-path tablebases for the Wikipedia speedrun game. 10,029 endings, 7.26 million articles, every click measured backwards from the 2026-11-01 dump.">
+<meta name="description" content="Probe precomputed shortest-path tablebases for the Wikipedia speedrun game. 10,029 endings, every click measured backwards from the latest English Wikipedia dump.">
 <meta property="og:title" content="WikiSpeed Tablebases">
 <meta property="og:description" content="Every article. Every ending. The shortest number of clicks, precomputed.">
 <meta property="og:type" content="website">
@@ -25,6 +25,7 @@
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-swap" viewBox="0 0 24 24"><path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/></symbol>
   <symbol id="i-random" viewBox="0 0 24 24"><path d="M16 3h5v5M21 3l-7 7M8 21H3v-5M3 21l7-7M21 16v5h-5M16 21l-4-4M3 8V3h5M8 3l3 3"/></symbol>
+  <symbol id="i-compare" viewBox="0 0 24 24"><path d="M4 7h12M13 4l3 3-3 3M20 17H8M11 14l-3 3 3 3"/></symbol>
   <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
   <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></symbol>
@@ -69,10 +70,12 @@
     <a href="#/probe" data-view="probe">Probe</a>
     <a href="#/endings" data-view="endings">Endings</a>
     <a href="#/layers" data-view="layers">Layers</a>
+    <a href="#/random" data-view="random">Random</a>
+    <a href="#/compare" data-view="compare">Compare</a>
     <a href="#/about" data-view="about">About</a>
   </nav>
   <div class="header-actions">
-    <span class="snapshot-pill" title="English Wikipedia dump date"><i></i><span id="snapshot-label">2026-11-01</span></span>
+    <span class="snapshot-pill" title="English Wikipedia dump date"><i></i><span id="snapshot-label">latest</span></span>
     <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme"></button>
     <a class="icon-btn" href="https://github.com/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener" aria-label="GitHub repository" title="GitHub">
       <svg><use href="#i-github"/></svg>
@@ -90,7 +93,7 @@
       <div class="hero-copy">
         <div class="eyebrow"><span class="eyebrow-dot"></span> The Wikipedia link graph, solved backwards</div>
         <h1>How many clicks<br><em>from here to there?</em></h1>
-        <p class="hero-lede">Every article. Every ending. The shortest number of clicks, precomputed from the 2026-11-01 English Wikipedia dump. No guessing, no search — just the exact distance and a shortest path.</p>
+        <p class="hero-lede">Every article. Every ending. The shortest number of clicks, precomputed from the <span data-snapshot>latest</span> English Wikipedia dump. No guessing, no search — just the exact distance and a shortest path.</p>
         <div class="stat-ticker" id="stat-ticker" aria-label="Database statistics"></div>
       </div>
       <div class="hero-art" aria-hidden="true">
@@ -149,7 +152,7 @@
         <div class="empty-graphic"><svg><use href="#i-grid"/></svg></div>
         <div>
           <h2>Pick a start and an ending.</h2>
-          <p>The tablebase knows the distance from all 7,260,698 articles to every precomputed ending. A query takes a few seconds the first time and is instant afterwards.</p>
+          <p>The tablebase knows the distance from all <span data-footer-articles>7,260,698</span> articles to every precomputed ending. A query takes a few seconds the first time and is instant afterwards.</p>
         </div>
         <div class="empty-facts">
           <div><strong>0.5 MB</strong><span>ending index</span></div>
@@ -183,6 +186,8 @@
               <option value="max-desc">Deepest first</option>
               <option value="layer1-desc">Most direct links</option>
               <option value="mean-desc">Highest mean distance</option>
+              <option value="delta-asc">Biggest improvement vs previous</option>
+              <option value="delta-desc">Biggest regression vs previous</option>
               <option value="size-desc">Largest table</option>
             </select>
           </label>
@@ -198,6 +203,7 @@
               <th class="num">Max</th>
               <th class="num">1 click</th>
               <th class="num">Mean</th>
+              <th class="num" title="Mean distance change vs the previous dump">Δ prev</th>
               <th class="num">Table</th>
               <th></th>
             </tr>
@@ -237,6 +243,60 @@
     </div>
   </section>
 
+  <!-- ============================== RANDOM ============================== -->
+  <section class="view" id="view-random" hidden>
+    <div class="page-head compact">
+      <div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span> The analyzed article generator</div>
+        <h1>One article,<br><em>already solved.</em></h1>
+        <p>Generate a random start from the articles that were actually analyzed. Each one is a namespace-0 page in the <span data-snapshot>latest</span> graph, has a finite distance to every precomputed ending, and can be probed immediately. No redirects, no pages created after the snapshot, no live-Wikipedia surprises.</p>
+      </div>
+    </div>
+    <div class="panel random-panel">
+      <div id="random-stage" aria-live="polite">
+        <div class="random-cta">
+          <div class="random-orb"><svg><use href="#i-random"/></svg></div>
+          <div>
+            <div class="eyebrow">Random analyzed article</div>
+            <h2>Roll the dice.</h2>
+            <p>Pick a start that already exists in the solved graph.</p>
+          </div>
+          <button class="primary-btn" type="button" data-random="again">Generate article <svg><use href="#i-arrow"/></svg></button>
+        </div>
+      </div>
+      <p class="random-note" id="random-note">Uniformly sampled from the 7,258,517 articles that can reach every precomputed ending. The 2,181 analyzed articles with no path are excluded.</p>
+    </div>
+  </section>
+
+  <!-- ============================== COMPARE ============================== -->
+  <section class="view" id="view-compare" hidden>
+    <div class="page-head">
+      <div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span> Snapshot diff</div>
+        <h1>Same articles,<br><em>new distances.</em></h1>
+        <p id="compare-lede">Every ending was recomputed from the newest dump and matched to the previous one by Wikipedia page ID. Pick an ending to see how many articles got closer, how many got farther, and the biggest individual jumps.</p>
+      </div>
+      <div class="page-head-stats" id="compare-head-stats"></div>
+    </div>
+    <form class="layers-controls panel" id="compare-form" autocomplete="off">
+      <div class="field">
+        <label for="compare-end-input">Ending</label>
+        <div class="combo">
+          <svg class="field-icon"><use href="#i-target"/></svg>
+          <input id="compare-end-input" type="text" placeholder="Search an ending…" spellcheck="false" aria-autocomplete="list" aria-controls="compare-end-menu" aria-expanded="false">
+          <div class="combo-menu" id="compare-end-menu" role="listbox"></div>
+        </div>
+      </div>
+      <button class="primary-btn small" type="submit"><span>Show jumps</span><svg><use href="#i-arrow"/></svg></button>
+    </form>
+    <div id="compare-content">
+      <div class="empty-result slim">
+        <div class="empty-graphic"><svg><use href="#i-compare"/></svg></div>
+        <div><h2>Choose an ending.</h2><p>Or open the comparison from any probe result and any row in the endings table.</p></div>
+      </div>
+    </div>
+  </section>
+
   <!-- ============================== ABOUT ============================== -->
   <section class="view" id="view-about" hidden>
     <div class="page-head">
@@ -251,7 +311,7 @@
     <div class="about-grid">
       <article class="panel about-card wide">
         <div class="card-kicker"><svg><use href="#i-globe"/></svg> The snapshot</div>
-        <h2>English Wikipedia, 2026-11-01</h2>
+        <h2>English Wikipedia, <span data-snapshot>latest</span></h2>
         <p>The graph is built from the official Wikimedia SQL dumps — <code>page</code>, <code>redirect</code>, <code>linktarget</code> and <code>pagelinks</code> — not by scraping rendered pages. That makes the build reproducible and lets us keep every internal link, including those generated by templates and navigation boxes.</p>
         <div class="stat-grid" id="about-stats"></div>
       </article>
@@ -260,7 +320,7 @@
         <div class="card-kicker"><svg><use href="#i-database"/></svg> What a table is</div>
         <h2>One byte per article</h2>
         <p>For an ending <code>E</code>, the generator runs a breadth-first search over the <em>reverse</em> link graph starting at <code>E</code>. The first time it reaches an article is its minimum click distance.</p>
-        <p>The result is stored as one <code>uint8</code> per article, zstd-compressed: <code>0</code> is the ending, <code>1–6</code> are reachable distances, and <code>255</code> means no path in this snapshot. A typical file is 1.2 MB compressed, 7.26 MB in memory.</p>
+        <p>The result is stored as one <code>uint8</code> per article, zstd-compressed: <code>0</code> is the ending, <code>1–6</code> are reachable distances, and <code>255</code> means no path in this snapshot. A typical file is about 1.2 MB compressed and 7 MB in memory.</p>
         <div class="mini-code"><span>dist[article]</span> <b>→</b> <span>minimum clicks to E</span></div>
       </article>
 
@@ -274,7 +334,7 @@
       <article class="panel about-card">
         <div class="card-kicker"><svg><use href="#i-layers"/></svg> The shape of Wikipedia</div>
         <h2>Everything is close</h2>
-        <p>The link graph is dense and hub-dominated. Across all 10,029 endings the largest observed distance is <strong>6 clicks</strong>; the average distance from a random article to a random ending is about <strong>3.05</strong>. Even the deepest endings are only 6 clicks from their farthest article.</p>
+        <p>The link graph is dense and hub-dominated. Across all 10,029 endings the largest observed distance is <strong>6 clicks</strong>; the average distance from a random article to a random ending is about <strong data-mean-distance>3.05</strong>. Even the deepest endings are only 6 clicks from their farthest article.</p>
         <p>Every ending shares the same reachable core: 7,258,517 articles can reach it, 2,181 cannot. The distances differ; the reachable set does not. That is a property of this snapshot, not a bug.</p>
         <div class="hist" id="about-hist"></div>
       </article>
@@ -307,7 +367,7 @@ scripts/generate.sh endings/vital4.txt
           <li><strong>Redirects are one click.</strong> A link to a redirect is resolved to its final article.</li>
           <li><strong>All internal links count.</strong> <code>pagelinks</code> includes navboxes, infoboxes, taxoboxes and citation templates. A body-only variant would need link provenance.</li>
           <li><strong>Namespaces and red links are dropped.</strong> Only namespace-0 article targets are nodes.</li>
-          <li><strong>It is a snapshot.</strong> Pages edited after 2026-11-01 may have different links today.</li>
+          <li><strong>It is a snapshot.</strong> Pages edited after <span data-snapshot>the snapshot date</span> may have different links today.</li>
           <li><strong>Not every ending is precomputed.</strong> The set covers the vital-article lists; <code>wtb gen</code> adds any other ending in seconds.</li>
         </ul>
       </article>
@@ -336,15 +396,17 @@ scripts/generate.sh endings/vital4.txt
       <a href="#/probe">Probe</a>
       <a href="#/endings">Endings</a>
       <a href="#/layers">Layers</a>
+      <a href="#/random">Random</a>
+      <a href="#/compare">Compare</a>
       <a href="#/about">About</a>
       <a href="https://github.com/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener">GitHub</a>
       <a href="https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener">Data</a>
       <a href="https://huggingface.co/spaces/micpilar/wikipedia-speedrun-probe" target="_blank" rel="noopener">Mirror</a>
     </div>
     <div class="footer-meta">
-      <span>Snapshot 2026-11-01</span>
-      <span>7,260,698 articles</span>
-      <span>10,029 endings</span>
+      <span>Snapshot <span data-snapshot>latest</span></span>
+      <span><span data-footer-articles>7,260,698</span> articles</span>
+      <span><span data-footer-endings>10,029</span> endings</span>
       <span>Built by DeepSeek V4.1 Flash in OpenCode</span>
     </div>
   </div>

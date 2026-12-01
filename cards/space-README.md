@@ -22,6 +22,8 @@ layer browsing in your browser. There is no query server.
 - Mean distance **3.0531** clicks; maximum observed **6**
 - 12.46 GB of compressed `uint8` distance tables
 - Paths are exact shortest paths, not heuristics
+- A **Compare** view shows distance jumps against the previous dump
+- A **Random** view samples only articles the pipeline actually analyzed
 
 ## Links
 
@@ -41,6 +43,12 @@ one to reconstruct a shortest path.
 Only namespace-0 articles are nodes; redirects are resolved to their final article;
 template, navbox and citation links are included because `pagelinks` includes them.
 The graph is a snapshot, so pages edited after 2026-11-01 can differ from the live site.
+
+The Compare view matches articles by stable Wikipedia page id (not title-sorted node id)
+and fetches one compact `.wdx` diff per ending, so it can show the previous distance
+without shipping a second copy of the old tables. The Random view excludes the shared
+2,181-article unreachable core, so every generated start has a finite distance to every
+precomputed ending.
 
 ## License and attribution
 

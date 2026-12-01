@@ -16,7 +16,9 @@ static void usage() {
                  "            [--start TITLE] [--counts] [--info] [--layer N] [--limit N]\n"
                  "            [--tsv] [--random-start] [--min-dist N] [--check] [--out FILE]\n"
                  "  wtb links --graph graph/ --title TITLE [--end TITLE] [--limit N] [--tsv]\n"
-                 "  wtb index --graph graph/ --endings endings/ --out FILE\n");
+                 "  wtb index --graph graph/ --endings endings/ --out FILE\n"
+                 "  wtb diff  --old-graph OLD/ --new-graph NEW/ --old-endings OLD/\n"
+                 "            --new-endings NEW/ --out diffs/ [--threads N] [--force]\n");
 }
 
 int main(int argc, char** argv) {
@@ -30,6 +32,7 @@ int main(int argc, char** argv) {
     if (cmd == "probe") return wtb::cmd_probe(argc - 1, argv + 1);
     if (cmd == "links") return wtb::cmd_links(argc - 1, argv + 1);
     if (cmd == "index") return wtb::cmd_index(argc - 1, argv + 1);
+    if (cmd == "diff") return wtb::cmd_diff(argc - 1, argv + 1);
     if (cmd == "-h" || cmd == "--help" || cmd == "help") {
         usage();
         return 0;

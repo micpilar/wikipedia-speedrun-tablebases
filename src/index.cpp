@@ -81,6 +81,36 @@ int cmd_index(int argc, char** argv) {
     }
     if (f != stdout) std::fclose(f);
 
+    // Aggregated per-ending metadata used by make_site_data.py.  It is
+    // regenerated from the .wtd headers so a fresh build needs no extra step.
+    if (out_path != "-") {
+        std::filesystem::path meta_path =
+            std::filesystem::path(out_path).parent_path() / "metadata.jsonl";
+        std::FILE* mf = std::fopen(meta_path.string().c_str(), "wb");
+        if (!mf) die("cannot create " + meta_path.string());
+        for (const Row& r : rows) {
+            std::string title(titles.get(r.idx));
+            for (char& c : title)
+                if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+            std::fprintf(mf,
+                         "{\"target_idx\":%u,\"page_id\":%u,\"title\":\"%s\","
+                         "\"max_distance\":%u,\"reachable\":%u,\"unreachable\":%u,"
+                         "\"counts\":[",
+                         r.idx, r.h.target_page_id, json_escape(title).c_str(),
+                         (unsigned)r.h.max_distance,
+                         (unsigned)(r.h.article_count - r.h.counts[UNREACHABLE]),
+                         (unsigned)r.h.counts[UNREACHABLE]);
+            for (unsigned d = 0; d <= r.h.max_distance; ++d)
+                std::fprintf(mf, "%s%u", d ? "," : "", (unsigned)r.h.counts[d]);
+            std::fprintf(mf,
+                         "],\"dump_date\":%llu,\"bfs_ms\":%llu,\"file_bytes\":%llu}\n",
+                         (unsigned long long)r.h.dump_date,
+                         (unsigned long long)r.h.build_time_ms,
+                         (unsigned long long)r.file_bytes);
+        }
+        std::fclose(mf);
+    }
+
     std::string sum_path = out_path;
     size_t slash = sum_path.find_last_of('/');
     if (slash != std::string::npos) sum_path.resize(slash + 1);

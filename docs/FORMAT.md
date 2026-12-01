@@ -88,6 +88,52 @@ uint8    payload[compressed_size]
 The zstd frame has a checksum enabled.  A file is written to a temporary name
 and atomically renamed, so interrupted generation leaves no partial `.wtd`.
 
+## `diffs/<shard>/<node>.wdx`
+
+A compact per-ending difference between two snapshots.  `shard` is the low byte
+of the **new** ending node in lowercase hex; the filename is the new node number.
+The payload is indexed by new node id.
+
+```
+char     magic[4] = "WTDX"
+uint32   version             // 1
+uint32   article_count       // new graph n
+uint32   target_idx          // new ending node
+uint32   old_target_idx      // old ending node, or 0xFFFFFFFF
+uint32   target_page_id
+uint8    flags               // bit 0: zstd-compressed payload
+uint8    reserved[3]
+uint64   uncompressed_size   // = article_count
+uint64   compressed_size
+uint8    payload[compressed_size]
+```
+
+Each payload byte describes the old distance for that new article:
+
+| Byte | Meaning |
+|---:|---|
+| `0` | distance is unchanged |
+| `1..99` | old distance, when it differs from the new distance |
+| `100+d` | new distance is unreachable; old distance was `d` (0..99) |
+| `254` | article did not exist in the old snapshot |
+| `255` | old distance was unreachable; new distance is reachable |
+
+To reconstruct the old distance for an article, take the new distance from the
+new `.wtd`: byte `0` means "same as new", `1..99` is the literal old distance,
+`100+d` and `255` mean unreachable, and `254` means no old article.  The encoding
+works because observed distances are at most 6; `100..199` is free for the
+unreachable marker and `254`/`255` are sentinels.
+
+The matching between snapshots uses the stable Wikipedia page id, not the node
+id: titles are sorted, so an insertion shifts later node numbers.  Old tables are
+not duplicated in the published dataset; the `.wdx` arrays are enough to show
+every changed distance and are aligned with the new node order.
+
+A sibling `<node>.json` records the ending title, both target indices, counts of
+faster/slower/unchanged articles, added and removed articles, reachability
+changes, the delta histogram, and both mean distances.  `diffs/summary.json`
+folds the graph-level counts for the whole snapshot pair.
+
 ## Shortest-path reconstruction
 
 Given `dist` for ending `E` and start `S` with `dist[S] = d`, a shortest path

@@ -110,7 +110,27 @@ scripts/generate.sh endings/vital4.txt
 
 # 4. Rebuild the manifest.
 ./wtb index --graph graph --endings endings --out index/endings.tsv
+
+# 5. Optional: compact distance diffs against an earlier snapshot.
+./wtb diff --old-graph archive/2026-11-01/graph \
+           --old-endings archive/2026-11-01/endings \
+           --new-graph graph --new-endings endings \
+           --out diffs --threads 8
+python3 scripts/make_site_data.py --only compare --diffs diffs
 ```
+
+For a monthly refresh that keeps the previous snapshot available for comparison:
+
+```sh
+scripts/wait_for_dump.sh 20261201          # waits for md5sums.txt, then downloads
+scripts/rebuild_snapshot.sh 20261201 2026-11-01
+```
+
+The rebuild script works in temporary `graph-<date>` / `endings-<date>` folders,
+checks that the new set has one table for every old ending, moves the previous
+snapshot to `archive/<old-date>/`, promotes the new one, runs `wtb diff`, and
+regenerates `site_data/`.  It is resumable until the archive step; if it stops
+earlier, rerun it.
 
 The checked-in ending lists are already resolved from Wikipedia's
 [Level 3](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/3) and
@@ -180,6 +200,8 @@ static, dependency-free browser application:
 - fetches and decompresses the ending's `.wtd` with `fzstd`;
 - reconstructs a shortest path from 4,096 delta-coded forward-link chunks;
 - browses any distance layer and renders the histogram;
+- generates random starts from the articles that were actually analyzed;
+- compares every ending with the previous dump and lists the biggest jumps;
 - supports shareable hash URLs such as
   `#/probe?start=Pizza&end=Moon&seed=1`.
 
@@ -220,10 +242,59 @@ endings/<shard>/<node>.json
 index/endings.tsv   one row per table
 index/metadata.jsonl
 index/summary.json
+
+diffs/<shard>/<node>.wdx
+  one byte per *new* article: 0 = unchanged, 1..99 = old distance,
+  100+d = became unreachable (old distance d), 254 = new article,
+  255 = became reachable
+diffs/<shard>/<node>.json
+  per-ending diff statistics (faster, slower, added, removed, histogram)
+diffs/summary.json
+  graph-level counts for the pair of snapshots
 ```
 
 Node ids are assigned in title order, so layer listings come out alphabetically.
 See [`docs/FORMAT.md`](docs/FORMAT.md) for the byte-level `.wtd` and graph layouts.
+
+## Snapshot comparison
+
+Snapshots are matched by stable Wikipedia **page id**, not by node id: nodes are
+sorted by title, so a new article can shift every later number. For each ending,
+`wtb diff` writes a compact `.wdx` array aligned to the new snapshot. One byte per
+article encodes the old distance, "new article", or a reachability change (see
+[`docs/FORMAT.md`](docs/FORMAT.md)). The browser Compare view fetches the summary
+and one `.wdx` on demand; it never needs the previous 12.5 GB of tables.
+
+The compact encoding exists because article distances are tiny. A full old table
+would cost another ~1.2 MB per ending; a diff is usually a few kilobytes because
+most distances do not change between monthly dumps.
+
+Regenerate the comparison summary and the manifest fields:
+
+```sh
+python3 scripts/make_site_data.py --only compare --diffs diffs
+```
+
+`--old-manifest archive/2026-11-01/site_data/manifest.json` supplies the previous
+snapshot label and mean distance. The manifest gains `previous_snapshot`,
+`compare`, and `diffs_base`; the site adds a Compare view, a delta column in the
+endings table, and a per-probe comparison card.
+
+## Random article generator
+
+`scripts/random_article.py` samples only articles that exist in the graph. By
+default it also excludes the shared unreachable core, so every printed article has
+a finite distance to every precomputed ending:
+
+```sh
+python3 scripts/random_article.py --count 5 --seed 42
+python3 scripts/random_article.py --end Moon --min-dist 4 --json
+```
+
+The website's Random view uses the same rule: it samples from
+`site_data/unreachable.json.gz`'s complement, so it can never hand out a page that
+the pipeline did not analyze. The unreachable list is published with the site
+shards because it is graph metadata, not a distance table.
 
 ## Measured results
 
@@ -324,6 +395,8 @@ docs/                format/algorithm/usage docs + published static site
 web/                 source for the browser probe
 site_data/           generated browser shards (ignored)
 cards/               Hugging Face dataset and Space cards
+diffs/               compact cross-snapshot distance diffs (ignored)
+archive/             previous graph/tables kept locally (ignored)
 ```
 
 ## License and attribution

@@ -77,6 +77,47 @@ Delisha	distance=3
 
 Then try to find the path yourself, and check it with `--start Delisha`.
 
+## Generate analyzed random starts
+
+The standalone generator samples only articles present in the graph, and by
+default excludes the shared unreachable core:
+
+```sh
+python3 scripts/random_article.py --count 5 --seed 42
+python3 scripts/random_article.py --end Moon --min-dist 4 --json
+```
+
+`--unreachable site_data/unreachable.json.gz` uses the published exclusion list;
+`--allow-unreachable` samples every graph node instead.  The same list powers the
+website's Random view, so a generated article is always one the pipeline
+analyzed.
+
+## Compare two snapshots
+
+Generate the new snapshot into its own directories, keep the old one around, and
+diff by page id:
+
+```sh
+./wtb diff --old-graph archive/2026-11-01/graph \
+           --old-endings archive/2026-11-01/endings \
+           --new-graph graph --new-endings endings \
+           --out diffs --threads 8
+```
+
+This writes `diffs/<shard>/<node>.wdx` plus a JSON summary for every ending, and
+`diffs/summary.json` for the graph pair.  `--limit N` is useful for a quick test;
+`--force` rebuilds existing diffs.
+
+Fold the JSON into the browser dataset:
+
+```sh
+python3 scripts/make_site_data.py --only compare --diffs diffs \
+        --old-manifest archive/2026-11-01/site_data/manifest.json
+```
+
+The site's Compare view, the endings table's Δ column, and the comparison card
+under a probe result all read `compare.json.gz` plus one `.wdx` per ending.
+
 ## Which first move is best?
 
 ```sh

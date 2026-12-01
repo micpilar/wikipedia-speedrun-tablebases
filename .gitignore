@@ -16,3 +16,6 @@ __pycache__/
 *.pyc
 /site_data/
 /wtb-data/
+
+/diffs/
+/archive/

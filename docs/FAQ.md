@@ -81,15 +81,35 @@ out-links).
 ### How do I update to a newer dump?
 
 ```sh
-scripts/download.sh          # latest snapshot
-# or: WIKI_DATE=20261101 scripts/download.sh
-scripts/build_graph.sh       # rebuilds graph/*.bin
-scripts/generate.sh endings/vital3.txt
-scripts/generate.sh endings/vital4.txt
+# Wait for a monthly dump, then build, archive the old snapshot, and diff.
+scripts/wait_for_dump.sh 20261201
+scripts/rebuild_snapshot.sh 20261201 2026-11-01
 ```
+
+The rebuild script uses temporary folders and only moves the previous graph,
+tables and site data into `archive/<old-date>/` after the new set is complete.
+To do it by hand, see [`USAGE.md`](USAGE.md).
 
 `wtb gen` records the dump date in each `.wtd` and refuses to reuse a table
 from a different dump, so a rebuild cannot silently mix snapshots.
+
+### What changed between two dumps?
+
+The site's **Compare** view recomputes every ending from the new dump and matches
+articles by stable Wikipedia page id.  For each ending it reports how many
+articles got closer, how many got farther, the distance histogram, and the
+biggest individual jumps.  The endings table also has a Δ column and the probe
+result can show the previous distance for that start/end pair.
+
+The published diff is a compact `.wdx` byte per article, not a copy of the old
+tables.  See [`FORMAT.md`](FORMAT.md) for the encoding.
+
+### Are random articles always analyzed?
+
+Yes.  The generator samples only namespace-0 non-redirect articles present in the
+graph, and by default excludes the shared 2,181-article unreachable core.  A
+generated start therefore has a finite distance to every precomputed ending.  The
+website uses the same exclusion list (`site_data/unreachable.json.gz`).
 
 ### Why is generation memory-bandwidth bound?
 
