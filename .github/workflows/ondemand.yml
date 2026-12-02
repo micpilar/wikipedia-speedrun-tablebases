@@ -1,0 +1,199 @@
+name: Compute on-demand ending
+
+# A maintainer opens an issue titled "[ending] Article title" from the site.
+# The workflow builds the reverse-BFS table for that ending, uploads it next to
+# the other tables on Hugging Face, adds it to ondemand/index.json, and closes
+# the issue.  Nothing is computed for untrusted issue authors.
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      ending:
+        description: "Article title exactly as it appears on Wikipedia"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ondemand-ending
+  cancel-in-progress: false
+
+env:
+  DATASET: micpilar/wikipedia-speedrun-tablebases
+  DATA_BASE: https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases/resolve/main
+  SITE: https://micpilar.github.io/wikipedia-speedrun-tablebases
+  GRAPH_KEY: graph-20261101-v1
+
+jobs:
+  compute:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue != null &&
+       startsWith(github.event.issue.title, '[ending]') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse request
+        id: request
+        run: python3 scripts/ondemand_request.py
+
+      - name: Reject invalid request
+        if: steps.request.outputs.valid != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ steps.request.outputs.issue_number }}
+          REASON: ${{ steps.request.outputs.reason }}
+        run: |
+          if [ -n "$ISSUE" ]; then
+            gh issue comment "$ISSUE" --body "${REASON:-This request is not valid.}"
+            gh issue close "$ISSUE"
+          fi
+
+      - name: Fetch current on-demand index
+        if: steps.request.outputs.valid == 'true'
+        run: |
+          mkdir -p /tmp/od
+          if curl -fsSL "$DATA_BASE/ondemand/index.json" -o /tmp/od/index.json; then
+            echo "downloaded ondemand/index.json"
+          else
+            printf '{"version":1,"updated_utc":"","endings":[]}\n' > /tmp/od/index.json
+          fi
+
+      - name: Check for an existing table
+        id: existing
+        if: steps.request.outputs.valid == 'true'
+        env:
+          ENDING: ${{ steps.request.outputs.ending }}
+        run: |
+          python3 scripts/ondemand_index.py check --index /tmp/od/index.json --title "$ENDING" --out /tmp/od/check.json
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          d = json.load(open('/tmp/od/check.json'))
+          print('found=' + ('true' if d['found'] else 'false'))
+          if d['found']:
+              print('idx=' + str(d['entry']['idx']))
+          PY
+
+      - name: Report existing table
+        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ steps.request.outputs.issue_number }}
+          ENDING: ${{ steps.request.outputs.ending }}
+        run: |
+          if [ -n "$ISSUE" ]; then
+            URL=$(python3 -c 'import sys,urllib.parse; print(sys.argv[1] + "/#/probe?end=" + urllib.parse.quote(sys.argv[2]))' "$SITE" "$ENDING")
+            gh issue comment "$ISSUE" --body "This ending already has a table: $URL"
+            gh issue close "$ISSUE"
+          fi
+
+      - name: Restore graph cache
+        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+        id: graph-cache
+        uses: actions/cache@v4
+        with:
+          path: graph
+          key: ${{ env.GRAPH_KEY }}
+
+      - name: Download graph
+        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p graph
+          for f in meta.txt all_titles.bin titles.bin pageids.bin forward.bin reverse.bin; do
+            echo "downloading graph/$f"
+            curl -fL --retry 5 --retry-delay 3 -o "graph/$f" "$DATA_BASE/graph/$f"
+          done
+          test -s graph/meta.txt
+          grep -q '^articles 7260698$' graph/meta.txt
+
+      - name: Install build dependencies
+        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libzstd-dev zlib1g-dev libomp-dev
+          python3 -m pip install --upgrade huggingface_hub
+
+      - name: Build wtb
+        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+        run: make -j"$(nproc)"
+
+      - name: Compute table
+        id: compute
+        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+        env:
+          ENDING: ${{ steps.request.outputs.ending }}
+          REQUEST_ID: ${{ steps.request.outputs.request_id }}
+          ISSUE: ${{ steps.request.outputs.issue_number }}
+        run: |
+          set -euo pipefail
+          DUMP_DATE=$(awk '$1=="dump_date"{print $2}' graph/meta.txt)
+          printf '%s\n' "$ENDING" > /tmp/od/endings.txt
+          ./wtb gen --graph graph --endings /tmp/od/endings.txt --out /tmp/od/out \
+            --threads "$(nproc)" --date "$DUMP_DATE" --force
+          WTD=$(find /tmp/od/out -name '*.wtd' | head -1)
+          if [ -z "$WTD" ]; then
+            echo "wtb gen did not produce a .wtd file" >&2
+            exit 1
+          fi
+          JSON="${WTD%.wtd}.json"
+          if [ ! -s "$JSON" ]; then
+            echo "missing metadata file $JSON" >&2
+            exit 1
+          fi
+          IDX=$(basename "$WTD" .wtd)
+          {
+            echo "idx=$IDX"
+            echo "wtd=$WTD"
+            echo "json=$JSON"
+          } >> "$GITHUB_OUTPUT"
+          python3 scripts/ondemand_index.py entry \
+            --wtd "$WTD" --json "$JSON" \
+            --request-id "$REQUEST_ID" --issue "$ISSUE" \
+            --requested-title "$ENDING" --out /tmp/od/entry.json
+          python3 scripts/ondemand_index.py add \
+            --index /tmp/od/index.json --entry /tmp/od/entry.json \
+            --out /tmp/od/index-new.json
+
+      - name: Upload table and index
+        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          WTD: ${{ steps.compute.outputs.wtd }}
+          JSON: ${{ steps.compute.outputs.json }}
+        run: |
+          set -euo pipefail
+          hf upload "$DATASET" "$WTD" "ondemand/$(basename "$WTD")" --repo-type dataset
+          hf upload "$DATASET" "$JSON" "ondemand/$(basename "$JSON")" --repo-type dataset
+          hf upload "$DATASET" /tmp/od/index-new.json ondemand/index.json --repo-type dataset
+
+      - name: Report success
+        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ steps.request.outputs.issue_number }}
+          ENDING: ${{ steps.request.outputs.ending }}
+          IDX: ${{ steps.compute.outputs.idx }}
+        run: |
+          if [ -n "$ISSUE" ]; then
+            URL=$(python3 -c 'import sys,urllib.parse; print(sys.argv[1] + "/#/probe?end=" + urllib.parse.quote(sys.argv[2]))' "$SITE" "$ENDING")
+            gh issue comment "$ISSUE" --body "Computed the table for **$ENDING** (node $IDX). Open it here: $URL"
+            gh issue close "$ISSUE"
+          fi
+
+      - name: Report failure
+        if: failure() && steps.request.outputs.issue_number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ steps.request.outputs.issue_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue comment "$ISSUE" --body "The on-demand computation failed. See the [Actions log]($RUN_URL)."

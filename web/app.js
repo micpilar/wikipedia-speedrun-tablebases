@@ -64,6 +64,12 @@ const state = {
   endings: [],
   endingMap: new Map(),
   endingLower: new Map(),
+  ondemandRows: [],
+  ondemandMap: new Map(),
+  ondemandLower: new Map(),
+  ondemandIdx: new Set(),
+  ondemandLoaded: false,
+  ondemandPoll: 0,
   titleIndex: null,
   forwardIndex: null,
   tb: new Map(),
@@ -241,9 +247,59 @@ async function loadCore() {
   }
 }
 
+async function loadOndemand(force = false) {
+  if (state.ondemandLoaded && !force) return;
+  try {
+    const index = await fetchJSON(`${DATASET_BASE}/ondemand/index.json?t=${Date.now()}`);
+    const list = Array.isArray(index.endings) ? index.endings : [];
+    state.ondemandRows = [];
+    state.ondemandMap.clear();
+    state.ondemandLower.clear();
+    state.ondemandIdx.clear();
+    for (const e of list) {
+      if (!e || !e.title || e.idx === undefined) continue;
+      const row = {
+        t: e.title,
+        p: e.page_id,
+        i: Number(e.idx),
+        d: Number(e.max || 0),
+        c: Array.isArray(e.counts) ? e.counts : [],
+        bytes: Number(e.bytes || 0),
+        generated: e.generated_utc || '',
+        od: true,
+      };
+      const aliases = [e.requested_title, ...(Array.isArray(e.aliases) ? e.aliases : [])].filter(Boolean);
+      state.ondemandRows.push(row);
+      state.ondemandIdx.add(row.i);
+      state.ondemandMap.set(norm(row.t), row);
+      state.ondemandLower.set(row.t.toLowerCase(), row);
+      for (const alias of aliases) {
+        state.ondemandMap.set(norm(alias), row);
+        state.ondemandLower.set(String(alias).toLowerCase(), row);
+      }
+    }
+    state.ondemandRows.sort((a, b) => a.t.localeCompare(b.t, 'en'));
+  } catch (e) {
+    // No on-demand tables yet, or the host is offline.  The precomputed set
+    // still works, so this is not fatal.
+    state.ondemandRows = [];
+    state.ondemandMap.clear();
+    state.ondemandLower.clear();
+    state.ondemandIdx.clear();
+  } finally {
+    state.ondemandLoaded = true;
+  }
+}
+
 function findEnding(title) {
   const t = norm(title);
-  return state.endingMap.get(t) || state.endingLower.get(t.toLowerCase()) || null;
+  return (
+    state.endingMap.get(t) ||
+    state.endingLower.get(t.toLowerCase()) ||
+    state.ondemandMap.get(t) ||
+    state.ondemandLower.get(t.toLowerCase()) ||
+    null
+  );
 }
 
 async function getTitleIndex() {
@@ -406,7 +462,9 @@ async function loadTablebase(idx) {
     state.tb.set(idx, v);
     return v;
   }
-  const path = `${DATASET_BASE}/endings/${hex2(idx)}/${idx}.wtd`;
+  const path = state.ondemandIdx.has(idx)
+    ? `${DATASET_BASE}/ondemand/${idx}.wtd`
+    : `${DATASET_BASE}/endings/${hex2(idx)}/${idx}.wtd`;
   const buf = await fetchBytes(path);
   const tb = parseWtd(buf, idx);
   lru(state.tb, idx, tb, 4);
@@ -770,17 +828,29 @@ function makeCombo({ input, menu, hint, getItems, onSelect, empty = 'No matches.
   return { close, choose };
 }
 
+function endingSub(e) {
+  const direct = fmt(e.c?.[1] || 0);
+  return `${direct} direct links · ${e.od ? 'computed on demand' : 'max ' + e.d}`;
+}
+
 function endingItems(q) {
   const query = q.trim().toLowerCase();
-  if (!query) return state.endings.slice(0, 8).map((e) => ({ title: e.t, sub: `${e.c[1]} direct links · max ${e.d}`, row: e }));
+  const pool = state.ondemandRows.length ? [...state.endings, ...state.ondemandRows] : state.endings;
+  if (!query) {
+    return state.endings.slice(0, 8).map((e) => ({ title: e.t, sub: endingSub(e), row: e }));
+  }
   const starts = [], contains = [];
-  for (const e of state.endings) {
+  for (const e of pool) {
     const t = e.t.toLowerCase();
     if (t.startsWith(query)) starts.push(e);
     else if (t.includes(query)) contains.push(e);
-    if (starts.length >= 9) break;
   }
-  return [...starts, ...contains].slice(0, 9).map((e) => ({ title: e.t, sub: `${fmt(e.c[1])} direct links · max ${e.d}`, row: e }));
+  return [...starts, ...contains].slice(0, 9).map((e) => ({
+    title: e.t,
+    sub: endingSub(e),
+    badge: e.od ? 'on demand' : '',
+    row: e,
+  }));
 }
 
 let startCombo, endCombo, layersEndCombo, compareEndCombo;
@@ -798,11 +868,13 @@ function setupCombos() {
     input: el.end,
     menu: el.endMenu,
     hint: el.endHint,
-    empty: 'No precomputed ending matches.',
+    empty: 'No table yet. Press Enter to request this article.',
     getItems: async (q) => endingItems(q),
     onSelect: (item) => {
       el.end.value = item.title;
-      el.endHint.textContent = item.row ? `max ${item.row.d} clicks · ${fmt(item.row.c[1])} direct links` : '';
+      el.endHint.textContent = item.row
+        ? (item.row.od ? `computed on demand · max ${item.row.d} clicks` : `max ${item.row.d} clicks · ${fmt(item.row.c[1])} direct links`)
+        : '';
     },
   });
   layersEndCombo = makeCombo({
@@ -826,7 +898,7 @@ function setupCombos() {
 }
 
 /* ------------------------------------------------------------------ chart */
-function chartHtml(endRow, counts, max, { compactMode = false } = {}) {
+function chartHtml(endRow, counts, max, { compactMode = false, interactive = true } = {}) {
   const values = [];
   for (let d = 0; d <= max; d++) values.push({ d, n: counts[d], label: String(d) });
   values.push({ d: 255, n: counts[255], label: '∞' });
@@ -835,7 +907,15 @@ function chartHtml(endRow, counts, max, { compactMode = false } = {}) {
     .map((v) => {
       const h = v.n === 0 ? 2 : Math.max(4, Math.round((100 * Math.log10(v.n + 1)) / Math.log10(maxN + 1)));
       const cls = v.d === 255 ? 'unreach' : v.d >= 6 ? 'd6' : v.d === 5 ? 'd5' : v.d === 4 ? 'd4' : '';
-      return `<button class="chart-bar ${cls}" type="button" data-layer="${v.d}" title="${v.d === 255 ? 'unreachable' : v.d + ' clicks'} · ${fmt(v.n)} articles">
+      const title = `${v.d === 255 ? 'unreachable' : v.d + ' clicks'} · ${fmt(v.n)} articles`;
+      if (!interactive) {
+        return `<div class="chart-bar ${cls} static" title="${title}">
+          <span class="chart-bar-count">${compact(v.n)}</span>
+          <span class="chart-bar-fill" style="height:${h}%"></span>
+          <span class="chart-bar-label">${v.label}</span>
+        </div>`;
+      }
+      return `<button class="chart-bar ${cls}" type="button" data-layer="${v.d}" title="${title}">
         <span class="chart-bar-count">${compact(v.n)}</span>
         <span class="chart-bar-fill" style="height:${h}%"></span>
         <span class="chart-bar-label">${v.label}</span>
@@ -851,7 +931,7 @@ function chartHtml(endRow, counts, max, { compactMode = false } = {}) {
   return `<div class="panel chart-panel">
     <div class="panel-head">
       <div><h3>Distance layers</h3><p>Articles bucketed by their exact number of clicks to this ending. Log scale.</p></div>
-      <span class="mono">click a bar</span>
+      <span class="mono">${interactive ? 'click a bar' : 'layer counts'}</span>
     </div>
     <div class="chart">${bars}</div>
     <div class="chart-legend">
@@ -888,6 +968,122 @@ function showLoading(label) {
 }
 function showError(title, message) {
   el.result.innerHTML = `<div class="error-card"><svg><use href="#i-warning"/></svg><div><h3>${esc(title)}</h3><p>${esc(message)}</p></div></div>`;
+}
+
+/* ------------------------------------------------------------------ on-demand endings */
+const ONDEMAND_REPO = 'micpilar/wikipedia-speedrun-tablebases';
+
+function ondemandRequestId() {
+  return `od-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function ondemandIssueUrl(title, requestId) {
+  const u = new URL(`https://github.com/${ONDEMAND_REPO}/issues/new`);
+  u.searchParams.set('title', `[ending] ${title}`);
+  u.searchParams.set(
+    'body',
+    `Request ID: ${requestId}\n\nPlease compute the distance table for **${title}**.\n\n` +
+      `Requested from ${location.origin}${location.pathname}#/probe?end=${encodeURIComponent(title)}`
+  );
+  return u.toString();
+}
+
+function showOndemandRequest(rawTitle) {
+  const title = norm(rawTitle);
+  if (!title) {
+    showError('Ending required', 'Type the article title you want to reach.');
+    return;
+  }
+  const requestId = ondemandRequestId();
+  const issueUrl = ondemandIssueUrl(title, requestId);
+  el.result.innerHTML = `<div class="ondemand-card">
+    <div class="ondemand-icon"><svg><use href="#i-target"/></svg></div>
+    <div class="ondemand-main">
+      <div class="section-label"><span>Not precomputed yet</span><span class="aside">on-demand table</span></div>
+      <h2>“${esc(title)}” has no table yet.</h2>
+      <p>The site ships exact tables for 10,029 endings. You can request this one: GitHub Actions runs the same reverse BFS over the 7,260,698-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
+      <div class="ondemand-actions">
+        <button class="primary-btn" id="od-request" type="button"><svg><use href="#i-target"/></svg> Request computation</button>
+        <button class="ghost-btn" id="od-check" type="button">Check again</button>
+      </div>
+      <p class="ondemand-note">Opens a pre-filled GitHub issue. Only repository maintainers can run the workflow. The first run can take a few minutes because it downloads the graph; later runs use a cache.</p>
+    </div>
+  </div>`;
+  $('#od-request')?.addEventListener('click', () => {
+    window.open(issueUrl, '_blank', 'noopener');
+    showOndemandWaiting(title, requestId, issueUrl);
+  });
+  $('#od-check')?.addEventListener('click', async () => {
+    showLoading('Checking for a computed table…');
+    await loadOndemand(true);
+    const row = findEnding(title);
+    if (row) {
+      el.end.value = row.t;
+      await runProbe({ start: el.start.value, end: row.t });
+    } else {
+      showOndemandRequest(title);
+      toast('That table is not ready yet.', 'error');
+    }
+  });
+}
+
+function showOndemandWaiting(title, requestId, issueUrl) {
+  const pollId = ++state.ondemandPoll;
+  const seq = state.probeSeq;
+  const started = Date.now();
+  el.result.innerHTML = `<div class="ondemand-card waiting">
+    <div class="ondemand-icon"><div class="spinner"></div></div>
+    <div class="ondemand-main">
+      <div class="section-label"><span>Waiting for GitHub Actions</span><span class="aside">${esc(requestId)}</span></div>
+      <h2>Building the table for “${esc(title)}”.</h2>
+      <p id="od-status">This usually takes 3–10 minutes. You can leave this page; the table will be here when you come back.</p>
+      <div class="ondemand-actions">
+        <button class="primary-btn" id="od-check" type="button">Check again</button>
+        <a class="ghost-btn" href="${esc(issueUrl)}" target="_blank" rel="noopener">Open the GitHub issue</a>
+      </div>
+      <p class="ondemand-note">The workflow downloads the graph on its first run. Once the table is uploaded, it is merged into the ending search automatically.</p>
+    </div>
+  </div>`;
+
+  const status = $('#od-status');
+  const timer = setInterval(async () => {
+    if (pollId !== state.ondemandPoll || seq !== state.probeSeq || state.routes.view !== 'probe') {
+      clearInterval(timer);
+      return;
+    }
+    const mins = Math.floor((Date.now() - started) / 60000);
+    if (status) {
+      status.textContent = mins < 1
+        ? 'Waiting for the workflow to start…'
+        : mins < 5
+        ? `Still working (${mins} min). The first run downloads the graph; later runs are faster.`
+        : `Still waiting after ${mins} min. Check the GitHub issue for the workflow status.`;
+    }
+    try {
+      await loadOndemand(true);
+    } catch (e) {
+      return;
+    }
+    if (pollId !== state.ondemandPoll || seq !== state.probeSeq) { clearInterval(timer); return; }
+    const row = findEnding(title);
+    if (row) {
+      clearInterval(timer);
+      el.end.value = row.t;
+      await runProbe({ start: el.start.value, end: row.t });
+    }
+  }, 10000);
+
+  $('#od-check')?.addEventListener('click', async () => {
+    await loadOndemand(true);
+    const row = findEnding(title);
+    if (row) {
+      clearInterval(timer);
+      el.end.value = row.t;
+      await runProbe({ start: el.start.value, end: row.t });
+    } else {
+      toast('Not ready yet. The workflow usually takes a few minutes.', 'error');
+    }
+  });
 }
 
 function resultHtml(res) {
@@ -948,6 +1144,7 @@ function resultHtml(res) {
         <p>${sentence}</p>
         <div class="result-badges">
           <span class="badge good"><svg><use href="#i-check"/></svg> exact BFS distance</span>
+          ${end.od ? '<span class="badge warn">computed on demand</span>' : ''}
           <span class="badge">snapshot ${esc(state.manifest.snapshot)}</span>
           <span class="badge">${compact(tb.counts.slice(0, 255).reduce((a, b) => a + b, 0))} reachable</span>
           <span class="badge ${tb.counts[255] ? 'warn' : ''}">${fmt(tb.counts[255])} unreachable</span>
@@ -957,7 +1154,7 @@ function resultHtml(res) {
       <div class="result-actions">
         <button class="ghost-btn" type="button" data-action="copy-path"><svg><use href="#i-copy"/></svg> Copy path</button>
         <button class="ghost-btn" type="button" data-action="copy-link"><svg><use href="#i-share"/></svg> Share</button>
-        ${state.manifest?.previous_snapshot ? `<button class="ghost-btn" type="button" data-action="compare"><svg><use href="#i-compare"/></svg> Compare snapshots</button>` : ''}
+        ${!end.od && state.manifest?.previous_snapshot ? `<button class="ghost-btn" type="button" data-action="compare"><svg><use href="#i-compare"/></svg> Compare snapshots</button>` : ''}
         <button class="ghost-btn" type="button" data-action="random-start"><svg><use href="#i-random"/></svg> Random start</button>
         <a class="ghost-btn" href="${wikiUrl(end.t)}" target="_blank" rel="noopener"><svg><use href="#i-external"/></svg> Ending</a>
       </div>
@@ -965,7 +1162,7 @@ function resultHtml(res) {
     <div id="compare-slot"></div>
     ${pathHtml}
     <div class="result-grid">
-      ${chartHtml(end, tb.counts, tb.max)}
+      ${chartHtml(end, tb.counts, tb.max, { interactive: !end.od })}
       <div class="panel">
         <div class="panel-head">
           <div><h3>Best clicks from ${esc(start.title)}</h3><p>Out-links ranked by their distance to ${esc(end.t)}. <span class="badge good" style="margin-left:4px">−1 is a shortest move</span></p></div>
@@ -1056,18 +1253,26 @@ function bindResult(res) {
     row.addEventListener('click', (e) => { if (!e.target.closest('a')) go(); });
     row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
   });
-  bindChart(el.result, end.t);
+  if (!end.od) bindChart(el.result, end.t);
 }
 
 async function runProbe({ start, end, seed = 1, updateHash = true }) {
   const seq = ++state.probeSeq;
-  const endRow = findEnding(end);
+  endCombo?.close();
+  let endRow = findEnding(end);
   if (!endRow) {
-    showError('Unknown ending', `“${end}” is not in the precomputed set. Pick one of the 10,029 endings from the list.`);
-    return;
+    el.submit.disabled = true;
+    showLoading('Looking for a computed table…');
+    await loadOndemand(true);
+    if (seq !== state.probeSeq) return;
+    endRow = findEnding(end);
+    el.submit.disabled = false;
+    if (!endRow) {
+      showOndemandRequest(end);
+      return;
+    }
   }
   startCombo?.close();
-  endCombo?.close();
   el.submit.disabled = true;
   showLoading('Resolving start article…');
   try {
@@ -1094,7 +1299,9 @@ async function runProbe({ start, end, seed = 1, updateHash = true }) {
     el.result.innerHTML = resultHtml(res);
     bindResult(res);
     el.startHint.textContent = `node ${fmt(s.idx)}${s.pageid ? ' · page ' + s.pageid : ''}`;
-    el.endHint.textContent = `max ${endRow.d} clicks · ${fmt(endRow.c[1])} direct links`;
+    el.endHint.textContent = endRow.od
+      ? `computed on demand · max ${endRow.d} clicks`
+      : `max ${endRow.d} clicks · ${fmt(endRow.c[1])} direct links`;
     if (updateHash) {
       navigate('probe', { start: s.title, end: endRow.t, seed }, true);
     }
@@ -1914,6 +2121,7 @@ async function init() {
     showError('Could not load the tablebase index', `The data host did not respond. ${e.message || e}`);
     return;
   }
+  await loadOndemand();
   setupCombos();
   await getCompareData();
   renderStaticStats();

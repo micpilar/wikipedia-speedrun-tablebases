@@ -203,11 +203,33 @@ static, dependency-free browser application:
 - generates random starts from the articles that were actually analyzed;
 - compares every ending with the previous dump and lists the biggest jumps;
 - supports shareable hash URLs such as
-  `#/probe?start=Pizza&end=Moon&seed=1`.
+  `#/probe?start=Pizza&end=Moon&seed=1`;
+- offers on-demand tables for any other English Wikipedia article (see below).
 
-There is no backend. All distance and path queries happen on the client. The data
-shards are served from the Hugging Face dataset with CORS enabled. For local
-development:
+There is no probe backend. All distance and path queries happen on the client. The
+data shards are served from the Hugging Face dataset with CORS enabled.
+
+### On-demand endings
+
+The 10,029 precomputed endings cover the vital-article lists, but the graph can
+answer any namespace-0 article. When a requested ending has no table, the site
+offers a pre-filled GitHub issue. A repository maintainer opens it, and the
+[`ondemand`](.github/workflows/ondemand.yml) workflow:
+
+1. downloads (or restores from Actions cache) the 6.2 GB graph;
+2. builds `wtb` and runs the same reverse BFS used for the snapshot;
+3. uploads the `.wtd` and its JSON metadata to `ondemand/` on Hugging Face;
+4. merges the new entry into `ondemand/index.json`;
+5. comments the live probe URL on the issue and closes it.
+
+The browser polls `ondemand/index.json`, then fetches the new table exactly like a
+precomputed ending. Computation takes about 10 seconds of BFS on a laptop; the
+first Actions run is dominated by the graph download. Only trusted issue authors
+trigger compute, and the job is serialized so two requests cannot overwrite the
+index. No article text or links are stored in the repository; only derived tables
+and metadata reach Hugging Face.
+
+For local development:
 
 ```sh
 python3 -m http.server 8000
@@ -378,7 +400,8 @@ pipeline because the API is rate-limited and live pages drift.
 - **The graph is a snapshot.** Articles edited after 2026-11-01 may differ today.
 - **`255` means unreachable in this snapshot**, not impossible forever.
 - **Not every possible ending is precomputed.** A full all-pairs matrix is
-  quadratic. `wtb gen` adds any other ending in seconds.
+  quadratic. `wtb gen` adds any other enwiki ending in seconds; the site's
+  on-demand workflow runs the same command and publishes the result.
 
 More in [`docs/FAQ.md`](docs/FAQ.md), [`docs/ALGORITHM.md`](docs/ALGORITHM.md) and
 [`docs/USAGE.md`](docs/USAGE.md).
