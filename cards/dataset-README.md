@@ -40,7 +40,10 @@ to reach that ending — one byte per article, not a heuristic.
 
 The browser probe runs entirely client-side: it fetches one ~1.2 MB table, decompresses
 it with zstd in JavaScript, and reconstructs the shortest path by walking
-the forward link graph.  No query server is involved.  The same site can compare
+the forward link graph.  No query server is involved.  Any other English Wikipedia
+article can be requested from the site: a GitHub Actions workflow runs the same
+reverse BFS, uploads the new table under `ondemand/`, and the page picks it up
+automatically.  The same site can compare
 the current snapshot with the previous one: `compare.json.gz` carries the summary,
 and one small `.wdx` file per ending carries the exact per-article distance changes.
 
@@ -70,6 +73,11 @@ site/
   titles/            256 gzip title chunks + index
   pageids/           256 gzip page-id buckets for O(log n) lookup
   forward/           4096 gzip delta-coded out-link chunks + index
+
+ondemand/
+  index.json          on-demand endings computed after the snapshot
+  <node>.wtd          table produced by the GitHub Actions workflow
+  <node>.json         metadata for that table
 
 diffs/
   summary.json        graph-level counts for the snapshot pair

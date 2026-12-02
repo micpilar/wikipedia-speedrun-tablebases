@@ -252,12 +252,14 @@ async function loadOndemand(force = false) {
   try {
     const index = await fetchJSON(`${DATASET_BASE}/ondemand/index.json?t=${Date.now()}`);
     const list = Array.isArray(index.endings) ? index.endings : [];
+    const snap = Number(String(state.manifest?.snapshot || '').replace(/\D/g, ''));
     state.ondemandRows = [];
     state.ondemandMap.clear();
     state.ondemandLower.clear();
     state.ondemandIdx.clear();
     for (const e of list) {
       if (!e || !e.title || e.idx === undefined) continue;
+      if (snap && e.dump_date && Number(e.dump_date) !== snap) continue;
       const row = {
         t: e.title,
         p: e.page_id,
@@ -1001,7 +1003,7 @@ function showOndemandRequest(rawTitle) {
     <div class="ondemand-main">
       <div class="section-label"><span>Not precomputed yet</span><span class="aside">on-demand table</span></div>
       <h2>“${esc(title)}” has no table yet.</h2>
-      <p>The site ships exact tables for 10,029 endings. You can request this one: GitHub Actions runs the same reverse BFS over the 7,260,698-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
+      <p>The site ships exact tables for ${fmt(state.manifest?.endings || 10029)} endings. You can request this one: GitHub Actions runs the same reverse BFS over the ${fmt(state.manifest?.articles || 7260698)}-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
       <div class="ondemand-actions">
         <button class="primary-btn" id="od-request" type="button"><svg><use href="#i-target"/></svg> Request computation</button>
         <button class="ghost-btn" id="od-check" type="button">Check again</button>
@@ -2060,7 +2062,7 @@ function setupEvents() {
     el.start.value = el.end.value;
     el.end.value = a;
     el.startHint.textContent = 'Any Wikipedia article';
-    el.endHint.textContent = 'One of 10,029 precomputed endings';
+    el.endHint.textContent = `${fmt(state.manifest?.endings || 10029)} precomputed · type any article to compute it`;
   });
   el.endingsSearch.addEventListener('input', () => {
     state.endingsView.q = el.endingsSearch.value;

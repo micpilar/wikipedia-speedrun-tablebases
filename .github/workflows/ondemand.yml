@@ -67,13 +67,22 @@ jobs:
             printf '{"version":1,"updated_utc":"","endings":[]}\n' > /tmp/od/index.json
           fi
 
+      - name: Read snapshot date
+        id: snapshot
+        if: steps.request.outputs.valid == 'true'
+        run: |
+          DUMP_DATE=$(python3 -c 'import json; print(json.loads(open("index/metadata.jsonl").readline())["dump_date"])')
+          test -n "$DUMP_DATE"
+          echo "dump_date=$DUMP_DATE" >> "$GITHUB_OUTPUT"
+
       - name: Check for an existing table
         id: existing
         if: steps.request.outputs.valid == 'true'
         env:
           ENDING: ${{ steps.request.outputs.ending }}
+          DUMP_DATE: ${{ steps.snapshot.outputs.dump_date }}
         run: |
-          python3 scripts/ondemand_index.py check --index /tmp/od/index.json --title "$ENDING" --out /tmp/od/check.json
+          python3 scripts/ondemand_index.py check --index /tmp/od/index.json --title "$ENDING" --dump-date "$DUMP_DATE" --out /tmp/od/check.json
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           d = json.load(open('/tmp/od/check.json'))
@@ -165,7 +174,7 @@ jobs:
             --requested-title "$ENDING" --out /tmp/od/entry.json
           python3 scripts/ondemand_index.py add \
             --index /tmp/od/index.json --entry /tmp/od/entry.json \
-            --out /tmp/od/index-new.json
+            --dump-date "$DUMP_DATE" --out /tmp/od/index-new.json
 
       - name: Upload table and index
         if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'

@@ -24,6 +24,8 @@ layer browsing in your browser. There is no query server.
 - Paths are exact shortest paths, not heuristics
 - A **Compare** view shows distance jumps against the previous dump
 - A **Random** view samples only articles the pipeline actually analyzed
+- **On-demand endings:** request any other English Wikipedia article and the
+  GitHub Actions workflow computes and publishes its table
 
 ## Links
 
@@ -43,6 +45,11 @@ one to reconstruct a shortest path.
 Only namespace-0 articles are nodes; redirects are resolved to their final article;
 template, navbox and citation links are included because `pagelinks` includes them.
 The graph is a snapshot, so pages edited after 2026-11-01 can differ from the live site.
+
+If an ending has no precomputed table, the ending box offers to request it. A
+maintainer opens the pre-filled issue; the workflow runs the same reverse BFS,
+uploads the `.wtd` under `ondemand/` and merges it into `ondemand/index.json`.
+The browser polls that index and then loads the new table like any other ending.
 
 The Compare view matches articles by stable Wikipedia page id (not title-sorted node id)
 and fetches one compact `.wdx` diff per ending, so it can show the previous distance

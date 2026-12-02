@@ -10,8 +10,8 @@ entries into its ending search, so a computed table behaves exactly like a
 precomputed one.
 
 Commands:
-    check --index FILE --title TITLE [--out FILE]
-    add   --index FILE --entry FILE --out FILE
+    check --index FILE --title TITLE [--dump-date YYYYMMDD] [--out FILE]
+    add   --index FILE --entry FILE --out FILE [--dump-date YYYYMMDD]
     entry --wtd FILE --json FILE --request-id ID [--issue N]
           [--requested-title TITLE] --out FILE
 """
@@ -80,19 +80,22 @@ def entry_titles(entry: dict) -> set[str]:
     return keys
 
 
-def find_entry(index: dict, title: str) -> dict | None:
+def find_entry(index: dict, title: str, dump_date: str = "") -> dict | None:
     key = title_key(title)
     if not key:
         return None
     for entry in index["endings"]:
-        if key in entry_titles(entry):
-            return entry
+        if key not in entry_titles(entry):
+            continue
+        if dump_date and str(entry.get("dump_date") or "") != str(dump_date):
+            continue
+        return entry
     return None
 
 
 def cmd_check(args: argparse.Namespace) -> int:
     index = load_index(args.index)
-    entry = find_entry(index, args.title)
+    entry = find_entry(index, args.title, args.dump_date)
     result = {"found": entry is not None, "entry": entry}
     text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.out:
@@ -115,6 +118,8 @@ def cmd_add(args: argparse.Namespace) -> int:
     idx = int(entry["idx"])
     kept = []
     for old in index["endings"]:
+        if args.dump_date and str(old.get("dump_date") or "") != str(args.dump_date):
+            continue
         if int(old.get("idx", -1)) == idx or key in entry_titles(old):
             continue
         kept.append(old)
@@ -166,6 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("check")
     c.add_argument("--index", required=True)
     c.add_argument("--title", required=True)
+    c.add_argument("--dump-date", default="")
     c.add_argument("--out")
     c.set_defaults(func=cmd_check)
 
@@ -173,6 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--index", required=True)
     a.add_argument("--entry", required=True)
     a.add_argument("--out", required=True)
+    a.add_argument("--dump-date", default="")
     a.set_defaults(func=cmd_add)
 
     e = sub.add_parser("entry")
