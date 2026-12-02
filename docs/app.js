@@ -957,7 +957,7 @@ function resultHtml(res) {
       <div class="result-actions">
         <button class="ghost-btn" type="button" data-action="copy-path"><svg><use href="#i-copy"/></svg> Copy path</button>
         <button class="ghost-btn" type="button" data-action="copy-link"><svg><use href="#i-share"/></svg> Share</button>
-        <button class="ghost-btn" type="button" data-action="compare"><svg><use href="#i-compare"/></svg> Compare snapshots</button>
+        ${state.manifest?.previous_snapshot ? `<button class="ghost-btn" type="button" data-action="compare"><svg><use href="#i-compare"/></svg> Compare snapshots</button>` : ''}
         <button class="ghost-btn" type="button" data-action="random-start"><svg><use href="#i-random"/></svg> Random start</button>
         <a class="ghost-btn" href="${wikiUrl(end.t)}" target="_blank" rel="noopener"><svg><use href="#i-external"/></svg> Ending</a>
       </div>
@@ -1257,13 +1257,11 @@ function signedMean(v) {
 
 function renderCompareHead(data) {
   if (!el.compareHeadStats) return;
+  el.compareHeadStats.hidden = !data;
   if (!data) {
-    el.compareHeadStats.innerHTML = statCards([
-      ['—', 'previous snapshot'],
-      ['—', 'current snapshot'],
-      ['—', 'distance changes'],
-      ['—', 'endings compared'],
-    ]);
+    if (el.compareLede) {
+      el.compareLede.textContent = 'This view compares distance tables from two dumps. The current snapshot is published; the comparison will fill in after the next dump is processed.';
+    }
     return;
   }
   el.compareHeadStats.innerHTML = statCards([
@@ -1464,10 +1462,11 @@ async function renderCompareJumps(row) {
 async function renderCompareView(endParam = null) {
   const data = await getCompareData();
   renderCompareHead(data);
+  el.compareForm.hidden = !data;
   if (!data) {
     el.compareContent.innerHTML = `<div class="empty-result slim">
       <div class="empty-graphic"><svg><use href="#i-compare"/></svg></div>
-      <div><h2>No comparison data yet.</h2><p>${state.manifest.previous_snapshot ? `The ${esc(state.manifest.previous_snapshot)} → ${esc(state.manifest.snapshot)} diff has not been published.` : 'This is the first published snapshot, so there is nothing to compare.'}</p></div>
+      <div><h2>No comparison data yet.</h2><p>${state.manifest.previous_snapshot ? `The ${esc(state.manifest.previous_snapshot)} → ${esc(state.manifest.snapshot)} diff has not been published.` : 'The next dump has not been processed yet. Once it is, this view will show per-ending distance changes.'}</p></div>
     </div>`;
     return;
   }
@@ -1527,6 +1526,15 @@ function renderEndings() {
   const slice = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   el.endingsCount.textContent = `${fmt(rows.length)} ending${rows.length === 1 ? '' : 's'}`;
   const hasCompare = !!state.compare && !state.compare.missing;
+  el.endingsTable.closest('table')?.classList.toggle('no-compare', !hasCompare);
+  $$('[data-compare-option]', el.endingsSort).forEach((o) => {
+    o.hidden = !hasCompare;
+    o.disabled = !hasCompare;
+  });
+  if (!hasCompare && (state.endingsView.sort === 'delta-asc' || state.endingsView.sort === 'delta-desc')) {
+    state.endingsView.sort = 'title';
+    el.endingsSort.value = 'title';
+  }
   el.endingsTable.innerHTML = slice
     .map((e, i) => {
       const cmp = state.compareMap.get(e.i);
@@ -1540,7 +1548,7 @@ function renderEndings() {
       <td class="num"><span class="dist-badge ${distClass(e.d)}">${e.d}</span></td>
       <td class="num">${fmt(e.c[1])}</td>
       <td class="num">${e.m.toFixed(2)}</td>
-      <td class="num">${deltaCell}</td>
+      <td class="num delta-col">${deltaCell}</td>
       <td class="num">${bytes(e.b)}</td>
       <td class="row-action"><button class="row-probe" type="button" data-idx="${e.i}">Probe →</button></td>
     </tr>`;

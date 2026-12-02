@@ -186,8 +186,8 @@
               <option value="max-desc">Deepest first</option>
               <option value="layer1-desc">Most direct links</option>
               <option value="mean-desc">Highest mean distance</option>
-              <option value="delta-asc">Biggest improvement vs previous</option>
-              <option value="delta-desc">Biggest regression vs previous</option>
+              <option value="delta-asc" data-compare-option>Biggest improvement vs previous</option>
+              <option value="delta-desc" data-compare-option>Biggest regression vs previous</option>
               <option value="size-desc">Largest table</option>
             </select>
           </label>
@@ -203,7 +203,7 @@
               <th class="num">Max</th>
               <th class="num">1 click</th>
               <th class="num">Mean</th>
-              <th class="num" title="Mean distance change vs the previous dump">Δ prev</th>
+              <th class="num" data-compare-col title="Mean distance change vs the previous dump">Δ prev</th>
               <th class="num">Table</th>
               <th></th>
             </tr>
