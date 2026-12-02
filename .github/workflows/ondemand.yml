@@ -27,7 +27,6 @@ env:
   DATASET: micpilar/wikipedia-speedrun-tablebases
   DATA_BASE: https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases/resolve/main
   SITE: https://micpilar.github.io/wikipedia-speedrun-tablebases
-  GRAPH_KEY: graph-20261101-v1
 
 jobs:
   compute:
@@ -110,7 +109,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: graph
-          key: ${{ env.GRAPH_KEY }}
+          key: graph-${{ steps.snapshot.outputs.dump_date }}-v1
 
       - name: Download graph
         if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
