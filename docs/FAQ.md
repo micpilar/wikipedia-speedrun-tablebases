@@ -59,6 +59,12 @@ ending on demand: one reverse BFS takes seconds and produces a ~1.2 MB file.
 Run `wtb gen --endings my_endings.txt ...` and the new table is immediately
 queryable.
 
+On the website, type any article into the ending box.  If it has no table, the
+site offers a pre-filled GitHub issue.  A maintainer opens it, the
+[`ondemand` workflow](https://github.com/micpilar/wikipedia-speedrun-tablebases/blob/main/.github/workflows/ondemand.yml)
+runs the same BFS on a cached graph, uploads the table to Hugging Face, and the
+page picks it up automatically.  Only trusted issue authors can start compute.
+
 ### How do I add an ending?
 
 ```sh

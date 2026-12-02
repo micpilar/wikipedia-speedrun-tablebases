@@ -146,6 +146,12 @@ EOF
 each table atomically.  Existing tables are skipped, so the command is
 resumable.  A single BFS on this machine takes roughly 5–20 seconds.
 
+The hosted site can run this for you.  Type an article with no precomputed table
+into the ending box and request it; a maintainer approves the GitHub issue and
+the [on-demand workflow](../.github/workflows/ondemand.yml) publishes the table
+to `ondemand/` on Hugging Face.  The browser then loads it like any other
+ending.
+
 ## Python
 
 ```python
