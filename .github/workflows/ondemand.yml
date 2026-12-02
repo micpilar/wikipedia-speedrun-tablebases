@@ -33,8 +33,7 @@ jobs:
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event.issue != null &&
-       startsWith(github.event.issue.title, '[ending]') &&
-       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
+       startsWith(github.event.issue.title, '[ending]'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
