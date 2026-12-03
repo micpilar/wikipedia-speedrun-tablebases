@@ -676,6 +676,20 @@ function wikiApi(params) {
 }
 const stripHtml = (s) => String(s || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 
+async function canonicalEnding(raw) {
+  const title = norm(String(raw || '').replace(/#.*$/, ''));
+  if (!title) return title;
+  try {
+    const j = await fetchJSON(wikiApi({ action: 'query', titles: title, redirects: '1', formatversion: '2' }));
+    const page = j.query?.pages?.[0];
+    if (page && !page.missing && page.title) return norm(page.title);
+  } catch {
+    // Offline or API failure: keep the user's spelling and let the workflow
+    // report an unknown title.
+  }
+  return title;
+}
+
 async function opensearch(q) {
   const key = q.toLowerCase();
   if (state.opensearch.has(key)) return state.opensearch.get(key);
@@ -835,7 +849,7 @@ function endingSub(e) {
   return `${direct} direct links · ${e.od ? 'computed on demand' : 'max ' + e.d}`;
 }
 
-function endingItems(q) {
+async function endingItems(q, { live = true } = {}) {
   const query = q.trim().toLowerCase();
   const pool = state.ondemandRows.length ? [...state.endings, ...state.ondemandRows] : state.endings;
   if (!query) {
@@ -847,12 +861,33 @@ function endingItems(q) {
     if (t.startsWith(query)) starts.push(e);
     else if (t.includes(query)) contains.push(e);
   }
-  return [...starts, ...contains].slice(0, 9).map((e) => ({
+  const items = [...starts, ...contains].slice(0, 9).map((e) => ({
     title: e.t,
     sub: endingSub(e),
     badge: e.od ? 'on demand' : '',
     row: e,
   }));
+  if (!live || query.length < 2 || items.length >= 9) return items;
+
+  // Offer live Wikipedia titles for articles outside the tablebase.  Picking
+  // one canonicalizes the spelling before the on-demand request.
+  try {
+    const suggestions = await opensearch(q.trim());
+    const seen = new Set(items.map((it) => it.title.toLowerCase()));
+    for (const s of suggestions) {
+      if (seen.has(s.title.toLowerCase())) continue;
+      items.push({
+        title: s.title,
+        sub: 'English Wikipedia article · request a table',
+        badge: 'on demand',
+        request: true,
+      });
+      if (items.length >= 9) break;
+    }
+  } catch {
+    // Keep the local matches when the API is unavailable.
+  }
+  return items;
 }
 
 let startCombo, endCombo, layersEndCombo, compareEndCombo;
@@ -874,7 +909,9 @@ function setupCombos() {
     getItems: async (q) => endingItems(q),
     onSelect: (item) => {
       el.end.value = item.title;
-      el.endHint.textContent = item.row
+      el.endHint.textContent = item.request
+        ? 'not precomputed · submit to request a table'
+        : item.row
         ? (item.row.od ? `computed on demand · max ${item.row.d} clicks` : `max ${item.row.d} clicks · ${fmt(item.row.c[1])} direct links`)
         : '';
     },
@@ -883,14 +920,14 @@ function setupCombos() {
     input: el.layersEnd,
     menu: el.layersEndMenu,
     empty: 'No precomputed ending matches.',
-    getItems: async (q) => endingItems(q),
+    getItems: async (q) => endingItems(q, { live: false }),
     onSelect: (item) => { el.layersEnd.value = item.title; },
   });
   compareEndCombo = makeCombo({
     input: el.compareEnd,
     menu: el.compareEndMenu,
     empty: 'No precomputed ending matches.',
-    getItems: async (q) => endingItems(q),
+    getItems: async (q) => endingItems(q, { live: false }),
     onSelect: (item) => {
       el.compareEnd.value = item.title;
       setView('compare');
@@ -1054,6 +1091,11 @@ function showOndemandWaiting(title, requestId, issueUrl) {
       return;
     }
     const mins = Math.floor((Date.now() - started) / 60000);
+    if (mins >= 30) {
+      clearInterval(timer);
+      if (status) status.textContent = 'No table after 30 minutes. Open the issue to check the workflow, or press Check again later.';
+      return;
+    }
     if (status) {
       status.textContent = mins < 1
         ? 'Waiting for the workflow to start…'
@@ -1268,6 +1310,11 @@ async function runProbe({ start, end, seed = 1, updateHash = true }) {
     await loadOndemand(true);
     if (seq !== state.probeSeq) return;
     endRow = findEnding(end);
+    if (!endRow) {
+      end = await canonicalEnding(end);
+      if (seq !== state.probeSeq) return;
+      endRow = findEnding(end);
+    }
     el.submit.disabled = false;
     if (!endRow) {
       showOndemandRequest(end);
