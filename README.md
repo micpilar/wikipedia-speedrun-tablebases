@@ -156,12 +156,19 @@ scripts/generate.sh endings/custom.txt
 ./wtb probe --graph graph --endings endings --end "Wheat" --random-start --min-dist 3
 ./wtb probe --graph graph --endings endings --end "Wheat" --check
 
+./wtb path  --graph graph --start "Pizza" --end "Moon"
+
 ./wtb links --graph graph --endings endings --title "Pizza" --end "Moon"
 ```
 
 `--layer 0` is the ending itself; `--layer 1` is every article that links directly
 to it; `--layer 255` is the set of articles that cannot reach it. `--check` verifies
 the stored layer counts and the BFS condition over every edge.
+
+`wtb path` needs no tablebase: it runs a bidirectional BFS from both endpoints,
+so it answers any pair directly.  The snapshot tables still use a reverse BFS
+because one pass fills all 7.26M starts for an ending; see
+[`docs/ALGORITHM.md`](docs/ALGORITHM.md#why-reverse-bfs-instead-of-a-bidirectional-search).
 
 ### Python
 

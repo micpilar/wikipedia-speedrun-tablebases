@@ -15,6 +15,7 @@ static void usage() {
                  "  wtb probe --graph graph/ --endings endings/ --end TITLE\n"
                  "            [--start TITLE] [--counts] [--info] [--layer N] [--limit N]\n"
                  "            [--tsv] [--random-start] [--min-dist N] [--check] [--out FILE]\n"
+                 "  wtb path  --graph graph/ --start TITLE --end TITLE [--tsv]\n"
                  "  wtb links --graph graph/ --title TITLE [--end TITLE] [--limit N] [--tsv]\n"
                  "  wtb index --graph graph/ --endings endings/ --out FILE\n"
                  "  wtb diff  --old-graph OLD/ --new-graph NEW/ --old-endings OLD/\n"
@@ -30,6 +31,7 @@ int main(int argc, char** argv) {
     if (cmd == "build") return wtb::cmd_build(argc - 1, argv + 1);
     if (cmd == "gen") return wtb::cmd_gen(argc - 1, argv + 1);
     if (cmd == "probe") return wtb::cmd_probe(argc - 1, argv + 1);
+    if (cmd == "path") return wtb::cmd_path(argc - 1, argv + 1);
     if (cmd == "links") return wtb::cmd_links(argc - 1, argv + 1);
     if (cmd == "index") return wtb::cmd_index(argc - 1, argv + 1);
     if (cmd == "diff") return wtb::cmd_diff(argc - 1, argv + 1);

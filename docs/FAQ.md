@@ -59,6 +59,15 @@ ending on demand: one reverse BFS takes seconds and produces a ~1.2 MB file.
 Run `wtb gen --endings my_endings.txt ...` and the new table is immediately
 queryable.
 
+### Why does the site search backwards from the ending?
+
+Because that is the reusable direction.  A reverse BFS from one ending computes
+the distance from every one of the 7.26M articles to that ending in one pass, so
+one ~1.2 MB table answers every possible start.  A forward search from a single
+start would only answer that start.  For a one-off pair, `wtb path` runs a
+bidirectional search instead and typically meets after a few thousand nodes; see
+[`ALGORITHM.md`](ALGORITHM.md).
+
 On the website, type any article into the ending box.  If it has no table, the
 site offers a pre-filled GitHub issue.  A maintainer opens it, the
 [`ondemand` workflow](https://github.com/micpilar/wikipedia-speedrun-tablebases/blob/main/.github/workflows/ondemand.yml)

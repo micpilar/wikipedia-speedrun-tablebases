@@ -25,6 +25,29 @@ path from Bread to Wheat: 1 clicks
 `United Kingdom` article.  If the start cannot reach the ending, the output is
 `no path from ... to ...`.
 
+## Query a pair without a tablebase
+
+The command above needs a `.wtd` table for the ending.  `wtb path` does not: it
+runs a bidirectional BFS from both articles and works for any pair.
+
+```sh
+./wtb path --graph graph --start "Pizza" --end "Moon"
+```
+
+```
+path from Pizza to Moon: 3 clicks
+  0  Pizza
+  1  Abruzzese cuisine
+  2  Campo Imperatore Near-Earth Object Survey
+  3  Moon
+bidirectional BFS: 942 forward + 8122 backward nodes, 40 ms
+```
+
+`--tsv` prints one line, `distance<TAB>article<TAB>...`, for scripting.  On
+random pairs the search usually discovers a few thousand nodes; a full reverse
+BFS for a tablebase discovers all 7.26M.  Use a table when you need many starts
+for the same ending, and `wtb path` when you need one pair.
+
 ## What are the 1-click, 2-click, ... articles?
 
 ```sh
