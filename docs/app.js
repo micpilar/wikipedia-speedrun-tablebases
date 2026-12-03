@@ -1031,6 +1031,7 @@ function ondemandIssueUrl(title, requestId, startTitle = '') {
 }
 
 function showOndemandRequest(rawTitle, { startTitle = '', reroll = null } = {}) {
+  el.submit.disabled = false;
   const title = norm(rawTitle);
   if (!title) {
     showError('Ending required', 'Type the article title you want to reach.');
@@ -1441,6 +1442,7 @@ async function randomPair(mode) {
       });
     }
   } catch (e) {
+    el.submit.disabled = false;
     showError('Could not build a random run', e.message || String(e));
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
