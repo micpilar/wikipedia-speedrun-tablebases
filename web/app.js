@@ -1049,7 +1049,11 @@ function showOndemandRequest(rawTitle) {
     </div>
   </div>`;
   $('#od-request')?.addEventListener('click', () => {
-    window.open(issueUrl, '_blank', 'noopener');
+    const win = window.open(issueUrl, '_blank', 'noopener');
+    if (!win) {
+      toast('Allow popups to open the GitHub request', 'error');
+      return;
+    }
     showOndemandWaiting(title, requestId, issueUrl);
   });
   $('#od-check')?.addEventListener('click', async () => {
