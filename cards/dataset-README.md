@@ -66,7 +66,7 @@ endings/
   vital4.txt          source Level 4 ending list
 
 site/
-  manifest.json       totals, histogram, examples, hashes
+  manifest.json       totals, histogram, hashes
   endings.json.gz     the 10,029-row ending manifest used by the browser
   unreachable.json.gz sorted node ids with no path to any ending
   compare.json.gz     per-ending distance changes vs the previous dump

@@ -271,6 +271,10 @@ main { max-width: 1240px; margin: 0 auto; padding: 0 clamp(18px, 4vw, 48px) 80px
 }
 .example-chip:hover { color: var(--ink); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); background: var(--panel-2); }
 .example-chip b { color: var(--ink-soft); font-weight: 600; }
+.example-chip:disabled { opacity: .55; cursor: wait; }
+.random-pair { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; }
+.random-pair svg { width: 14px; height: 14px; color: var(--accent); flex: 0 0 auto; }
+.random-pair .chip-sub { color: var(--dim); font-size: 10px; letter-spacing: .02em; }
 
 /* ------------------------------- combobox ------------------------------- */
 .combo-menu {
@@ -450,6 +454,9 @@ main { max-width: 1240px; margin: 0 auto; padding: 0 clamp(18px, 4vw, 48px) 80px
 .ondemand-main p { margin: 0; color: var(--muted); font-size: 13px; max-width: 720px; }
 .ondemand-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 17px 0 11px; }
 .ondemand-actions .primary-btn, .ondemand-actions .ghost-btn { width: auto; margin: 0; }
+.ondemand-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--bg-soft); font-size: 12px; color: var(--muted); }
+.ondemand-pair span { font-family: var(--mono); font-size: 8.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+.ondemand-pair b { color: var(--ink-soft); font-weight: 600; }
 .ondemand-note { font-size: 11.5px; color: var(--dim); max-width: 720px; }
 .ondemand-card.waiting .ondemand-icon { color: var(--accent-3); }
 .chart-bar.static { cursor: default; }

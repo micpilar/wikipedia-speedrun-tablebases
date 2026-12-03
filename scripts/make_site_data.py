@@ -552,12 +552,6 @@ def main(argv=None) -> int:
         "endings_base": DATASET_BASE + "/endings",
         "diffs_base": DATASET_BASE + "/diffs",
         "graph_meta": gm,
-        "examples": [
-            {"start": "Pizza", "end": "Moon", "label": "Pizza to the Moon"},
-            {"start": "Coffee", "end": "Alstroemeria", "label": "Coffee to a flower"},
-            {"start": "Pizza", "end": "Irregular galaxy", "label": "Pizza to a galaxy"},
-            {"start": "Bread", "end": "Wheat", "label": "Bread to Wheat"},
-        ],
     }
     if "compare" in only:
         compare = build_compare(

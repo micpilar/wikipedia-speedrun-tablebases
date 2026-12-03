@@ -201,6 +201,7 @@ static, dependency-free browser application:
 - reconstructs a shortest path from 4,096 delta-coded forward-link chunks;
 - browses any distance layer and renders the histogram;
 - generates random starts from the articles that were actually analyzed;
+- launches random ending-to-ending or article-to-article runs from the probe page;
 - compares every ending with the previous dump and lists the biggest jumps;
 - supports shareable hash URLs such as
   `#/probe?start=Pizza&end=Moon&seed=1`;

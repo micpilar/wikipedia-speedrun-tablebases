@@ -1016,34 +1016,42 @@ function ondemandRequestId() {
   return `od-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function ondemandIssueUrl(title, requestId) {
+function ondemandIssueUrl(title, requestId, startTitle = '') {
   const u = new URL(`https://github.com/${ONDEMAND_REPO}/issues/new`);
   u.searchParams.set('title', `[ending] ${title}`);
+  const back = new URLSearchParams({ end: title });
+  if (startTitle) back.set('start', startTitle);
+  const returnUrl = `${location.origin}${location.pathname}#/probe?${back.toString()}`;
   u.searchParams.set(
     'body',
     `Request ID: ${requestId}\n\nPlease compute the distance table for **${title}**.\n\n` +
-      `Requested from ${location.origin}${location.pathname}#/probe?end=${encodeURIComponent(title)}`
+      `Requested from ${returnUrl}`
   );
   return u.toString();
 }
 
-function showOndemandRequest(rawTitle) {
+function showOndemandRequest(rawTitle, { startTitle = '', reroll = null } = {}) {
   const title = norm(rawTitle);
   if (!title) {
     showError('Ending required', 'Type the article title you want to reach.');
     return;
   }
   const requestId = ondemandRequestId();
-  const issueUrl = ondemandIssueUrl(title, requestId);
+  const issueUrl = ondemandIssueUrl(title, requestId, startTitle);
+  const pairLine = startTitle
+    ? `<div class="ondemand-pair"><span>Random pair</span><b>${esc(startTitle)}</b> → <b>${esc(title)}</b></div>`
+    : '';
   el.result.innerHTML = `<div class="ondemand-card">
     <div class="ondemand-icon"><svg><use href="#i-target"/></svg></div>
     <div class="ondemand-main">
       <div class="section-label"><span>Not precomputed yet</span><span class="aside">on-demand table</span></div>
       <h2>“${esc(title)}” has no table yet.</h2>
       <p>The site ships exact tables for ${fmt(state.manifest?.endings || 10029)} endings. You can request this one: GitHub Actions runs the same reverse BFS over the ${fmt(state.manifest?.articles || 7260698)}-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
+      ${pairLine}
       <div class="ondemand-actions">
         <button class="primary-btn" id="od-request" type="button"><svg><use href="#i-target"/></svg> Request computation</button>
         <button class="ghost-btn" id="od-check" type="button">Check again</button>
+        ${reroll ? '<button class="ghost-btn" id="od-reroll" type="button">Reroll pair</button>' : ''}
       </div>
       <p class="ondemand-note">Opens a pre-filled GitHub issue. Only repository maintainers can run the workflow. The first run can take a few minutes because it downloads the graph; later runs use a cache.</p>
     </div>
@@ -1064,9 +1072,12 @@ function showOndemandRequest(rawTitle) {
       el.end.value = row.t;
       await runProbe({ start: el.start.value, end: row.t });
     } else {
-      showOndemandRequest(title);
+      showOndemandRequest(title, { startTitle, reroll });
       toast('That table is not ready yet.', 'error');
     }
+  });
+  $('#od-reroll')?.addEventListener('click', () => {
+    if (typeof reroll === 'function') reroll();
   });
 }
 
@@ -1390,16 +1401,49 @@ async function randomStartFor(endIdx, minD = 3) {
   return { idx: chosen, title, distance: tb.dist[chosen] };
 }
 
-async function randomChallenge() {
-  const end = state.endings[Math.floor(Math.random() * state.endings.length)];
-  setInput(el.end, end.t);
+function pickTwoDistinct(list) {
+  if (list.length < 2) return [list[0], list[0]];
+  const a = Math.floor(Math.random() * list.length);
+  let b = Math.floor(Math.random() * (list.length - 1));
+  if (b >= a) b++;
+  return [list[a], list[b]];
+}
+
+async function randomPair(mode) {
+  const buttons = $$(`[data-random-pair="${mode}"]`);
+  if (!buttons.length || buttons.some((b) => b.disabled)) return;
+  buttons.forEach((b) => { b.disabled = true; });
   try {
-    showLoading('Picking a challenge…');
-    const s = await randomStartFor(end.i, 3);
-    setInput(el.start, s.title);
-    await runProbe({ start: s.title, end: end.t, seed: Math.floor(Math.random() * 1e9) });
+    if (mode === 'ending-ending') {
+      const [a, b] = pickTwoDistinct(state.endings);
+      if (!a || !b) throw new Error('The ending list is still loading.');
+      setInput(el.start, a.t);
+      setInput(el.end, b.t);
+      navigate('probe', { start: a.t, end: b.t }, true);
+      await runProbe({ start: a.t, end: b.t, seed: Math.floor(Math.random() * 1e9) });
+      return;
+    }
+
+    let a = await pickRandomAnalyzed();
+    let b = await pickRandomAnalyzed();
+    for (let i = 0; i < 8 && b.idx === a.idx; i++) b = await pickRandomAnalyzed();
+    setInput(el.start, a.title);
+    setInput(el.end, b.title);
+    navigate('probe', { start: a.title, end: b.title }, true);
+    if (findEnding(b.title)) {
+      await runProbe({ start: a.title, end: b.title, seed: Math.floor(Math.random() * 1e9) });
+    } else {
+      ++state.probeSeq;
+      el.endHint.textContent = 'not precomputed · request a table';
+      showOndemandRequest(b.title, {
+        startTitle: a.title,
+        reroll: () => randomPair('article-article'),
+      });
+    }
   } catch (e) {
-    showError('Could not build a challenge', e.message || String(e));
+    showError('Could not build a random run', e.message || String(e));
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
   }
 }
 
@@ -2028,18 +2072,13 @@ function renderStaticStats() {
 }
 
 function renderExamples() {
-  const examples = state.manifest.examples || [];
-  el.examples.innerHTML = `<span class="examples-label">Try</span>` +
-    examples.map((ex) => `<button class="example-chip" type="button" data-start="${esc(ex.start)}" data-end="${esc(ex.end)}"><b>${esc(ex.start)}</b> → ${esc(ex.end)}</button>`).join('') +
-    `<button class="example-chip" type="button" id="random-challenge"><b>Random</b> challenge ↯</button>`;
-  $$('.example-chip[data-end]', el.examples).forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      setInput(el.start, btn.dataset.start);
-      setInput(el.end, btn.dataset.end);
-      await runProbe({ start: btn.dataset.start, end: btn.dataset.end });
-    });
-  });
-  $('#random-challenge')?.addEventListener('click', randomChallenge);
+  el.examples.innerHTML = `<span class="examples-label">Random run</span>
+    <button class="example-chip random-pair" type="button" data-random-pair="ending-ending">
+      <svg><use href="#i-random"/></svg><b>Ending → ending</b><span class="chip-sub">both precomputed</span>
+    </button>
+    <button class="example-chip random-pair" type="button" data-random-pair="article-article">
+      <svg><use href="#i-random"/></svg><b>Article → article</b><span class="chip-sub">ending may need a table</span>
+    </button>`;
 }
 
 /* ------------------------------------------------------------------ routing / init */
@@ -2098,6 +2137,10 @@ function setupTheme() {
 }
 
 function setupEvents() {
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-random-pair]');
+    if (btn && !btn.disabled) randomPair(btn.dataset.randomPair);
+  });
   el.form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const start = el.start.value.trim();
