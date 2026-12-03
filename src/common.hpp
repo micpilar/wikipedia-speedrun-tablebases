@@ -434,9 +434,11 @@ struct Graph {
     const uint32_t* roff = nullptr;
     const uint32_t* redge = nullptr;
 
-    void open(const std::string& dir) {
-        fwd_file.open(dir + "/forward.bin");
+    // Generation only walks reverse edges; pass need_forward=false to open a
+    // graph directory that omits forward.bin (smaller CI caches).
+    void open(const std::string& dir, bool need_forward = true) {
         rev_file.open(dir + "/reverse.bin");
+        if (need_forward) fwd_file.open(dir + "/forward.bin");
         auto load = [&](const Mmap& mm, const char* magic, const uint32_t** off,
                         const uint32_t** edge) {
             check(mm.size() >= sizeof(GraphHeader), "graph file too small");
@@ -455,7 +457,7 @@ struct Graph {
             *off = (const uint32_t*)(mm.data() + sizeof(GraphHeader));
             *edge = *off + (nn + 1);
         };
-        load(fwd_file, "WTF1", &foff, &fedge);
+        if (need_forward) load(fwd_file, "WTF1", &foff, &fedge);
         load(rev_file, "WTR1", &roff, &redge);
     }
 

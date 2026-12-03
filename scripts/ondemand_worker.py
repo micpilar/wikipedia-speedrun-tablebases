@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+"""Process on-demand ending requests from GitHub issues.
+
+The GitHub issue tracker is the queue.  This worker is the fast path: it runs
+on the machine that already has ``graph/`` and ``wtb``, so a table takes a few
+seconds instead of a few minutes.  The same script runs in GitHub Actions as a
+fallback when the local worker's heartbeat is stale.
+
+Examples
+--------
+    # long-running service (systemd user unit)
+    python3 scripts/ondemand_worker.py --loop
+
+    # one Actions-style drain, then exit
+    python3 scripts/ondemand_worker.py --drain --max-seconds 2100 --no-heartbeat
+
+    # manual request without an issue
+    python3 scripts/ondemand_worker.py --ending "Sourdough"
+
+    # decide whether Actions should take over
+    python3 scripts/ondemand_worker.py --check-worker
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+# Import the sibling helper modules whether this file is run directly or from
+# another directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import ondemand_index as oi  # noqa: E402
+import ondemand_publish as publish_mod  # noqa: E402
+import ondemand_queue as q  # noqa: E402
+
+WORKER_VARIABLE = "ONDEMAND_WORKER"
+DEFAULT_REPO = "micpilar/wikipedia-speedrun-tablebases"
+DEFAULT_DATASET = "micpilar/wikipedia-speedrun-tablebases"
+DEFAULT_SITE = "https://micpilar.github.io/wikipedia-speedrun-tablebases"
+ALIVE_SECONDS = 180
+
+
+class InvalidTitle(Exception):
+    """The requested title is not a namespace-0 article in this snapshot."""
+
+
+class RetryLater(Exception):
+    """A transient GitHub/Hugging Face error; keep the issue queued."""
+
+
+def utc_stamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def log(message: str) -> None:
+    print(f"{utc_stamp()} {message}", flush=True)
+
+
+def parse_meta(path: Path) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            key, _, value = line.partition(" ")
+            if key:
+                meta[key.strip()] = value.strip()
+    return meta
+
+
+def probe_url(site: str, title: str, start: str = "") -> str:
+    url = f"{site}/#/probe?end={quote(title, safe='')}"
+    if start:
+        url += f"&start={quote(start, safe='')}"
+    return url
+
+
+class Worker:
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.repo = args.repo
+        self.dataset = args.dataset
+        self.site = args.site.rstrip("/")
+        self.graph = Path(args.graph).resolve()
+        self.wtb = Path(args.wtb).resolve()
+        self.poll = max(1, args.poll)
+        self.cooldown = max(0, args.cooldown)
+        self.max_open = max(1, args.max_open)
+        self.stale_claim = max(60, args.stale_claim)
+        self.threads = max(1, args.threads)
+        self.queue_len = 0
+        self.last_title = ""
+        self.last_seconds = 0.0
+        self._last_heartbeat = 0.0
+        self._heartbeat_warned = False
+
+        if not self.wtb.is_file():
+            raise SystemExit(f"ondemand_worker: missing wtb binary: {self.wtb}")
+        if not (self.graph / "meta.txt").is_file():
+            raise SystemExit(f"ondemand_worker: missing graph: {self.graph}")
+
+    # ---------------------------------------------------------------- heartbeat
+    def worker_state(self, state: str) -> dict:
+        return {
+            "version": 1,
+            "seen": utc_stamp(),
+            "state": state,
+            "queue": self.queue_len,
+            "host": socket.gethostname(),
+            "pid": os.getpid(),
+            "last_title": self.last_title,
+            "last_seconds": round(self.last_seconds, 2),
+        }
+
+    def heartbeat(self, state: str = "online", force: bool = False) -> None:
+        if self.args.no_heartbeat:
+            return
+        now = time.monotonic()
+        if not force and now - self._last_heartbeat < 60:
+            return
+        payload = json.dumps(self.worker_state(state), ensure_ascii=False)
+        ok = q.set_variable(self.repo, WORKER_VARIABLE, payload)
+        self._last_heartbeat = now
+        if not ok and not self._heartbeat_warned:
+            log("warning: cannot update the worker heartbeat variable")
+            self._heartbeat_warned = True
+
+    # ------------------------------------------------------------------ helpers
+    def dump_date(self) -> str:
+        meta = parse_meta(self.graph / "meta.txt")
+        dump = meta.get("dump_date", "")
+        if not dump:
+            raise RuntimeError(f"{self.graph / 'meta.txt'} has no dump_date")
+        return dump
+
+    def resolve_title(self, title: str) -> tuple[int, str] | None:
+        """Return ``(node id, canonical title)`` or None for an unknown title."""
+        with tempfile.TemporaryDirectory(prefix="wtb-resolve-") as td:
+            endings = Path(td) / "endings.txt"
+            endings.write_text(title + "\n", encoding="utf-8")
+            cmd = [
+                str(self.wtb),
+                "gen",
+                "--graph",
+                str(self.graph),
+                "--endings",
+                str(endings),
+                "--dry-run",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "wtb gen --dry-run failed")
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                continue
+            idx, _, canonical = line.partition("\t")
+            return int(idx), canonical.strip()
+        return None
+
+    def fetch_index(self) -> dict:
+        try:
+            return publish_mod.fetch_index(publish_mod.HfApi(), self.dataset)
+        except Exception as exc:
+            raise RetryLater(f"cannot read ondemand/index.json: {exc}") from exc
+
+    def existing(self, index: dict, title: str, idx: int, dump_date: str) -> dict | None:
+        entry = oi.find_entry(index, title, dump_date)
+        if entry:
+            return entry
+        for candidate in index.get("endings", []):
+            if str(candidate.get("dump_date") or "") != str(dump_date):
+                continue
+            if int(candidate.get("idx", -1)) == idx:
+                return candidate
+        return None
+
+    def is_skippable(self, req: dict) -> bool:
+        labels = set(req.get("label_names") or ())
+        if q.DONE_LABEL in labels or q.FAILED_LABEL in labels:
+            return True
+        if q.PROCESSING_LABEL not in labels:
+            return False
+        try:
+            age = (q.now_utc() - q.parse_time(req["updatedAt"])).total_seconds()
+        except Exception:
+            age = 0
+        if age < self.stale_claim:
+            return True
+        log(f"taking over stale claim on #{req['number']} ({int(age)}s old)")
+        q.remove_label(self.repo, int(req["number"]), q.PROCESSING_LABEL)
+        req["label_names"].discard(q.PROCESSING_LABEL)
+        return False
+
+    # ------------------------------------------------------------------- compute
+    def compute(self, title: str, dump_date: str) -> tuple[Path, Path, float]:
+        with tempfile.TemporaryDirectory(prefix="wtb-ondemand-") as td:
+            endings = Path(td) / "endings.txt"
+            out = Path(td) / "out"
+            endings.write_text(title + "\n", encoding="utf-8")
+            cmd = [
+                str(self.wtb),
+                "gen",
+                "--graph",
+                str(self.graph),
+                "--endings",
+                str(endings),
+                "--out",
+                str(out),
+                "--threads",
+                str(self.threads),
+                "--date",
+                dump_date,
+                "--force",
+            ]
+            started = time.monotonic()
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            elapsed = time.monotonic() - started
+            if proc.returncode != 0:
+                raise RuntimeError(proc.stderr.strip() or "wtb gen failed")
+            wtds = sorted(out.glob("*/*.wtd"))
+            if not wtds:
+                raise InvalidTitle(title)
+            wtd = wtds[0]
+            meta = wtd.with_suffix(".json")
+            if not meta.is_file():
+                raise RuntimeError(f"missing metadata: {meta}")
+            # Keep the files after the temporary directory disappears.
+            keep = Path(tempfile.mkdtemp(prefix="wtb-publish-"))
+            kept_wtd = keep / wtd.name
+            kept_meta = keep / meta.name
+            kept_wtd.write_bytes(wtd.read_bytes())
+            kept_meta.write_bytes(meta.read_bytes())
+            return kept_wtd, kept_meta, elapsed
+
+    def process_claimed(self, req: dict) -> None:
+        issue = int(req["number"])
+        requested = req["ending"]
+        dump_date = self.dump_date()
+        resolved = self.resolve_title(requested)
+        if resolved is None:
+            raise InvalidTitle(requested)
+        idx, canonical = resolved
+
+        index = self.fetch_index()
+        found = self.existing(index, canonical, idx, dump_date)
+        if found:
+            url = probe_url(self.site, found["title"], req.get("start_title", ""))
+            q.comment(
+                self.repo,
+                issue,
+                f"This ending already has a table: {url}",
+            )
+            q.close(self.repo, issue)
+            q.add_label(self.repo, issue, q.DONE_LABEL)
+            log(f"#{issue}: already indexed as {found['title']} (node {found['idx']})")
+            return
+
+        started = time.monotonic()
+        wtd, meta, bfs_seconds = self.compute(canonical, dump_date)
+        try:
+            entry, created = publish_mod.publish(
+                self.dataset,
+                str(wtd),
+                str(meta),
+                req.get("request_id") or f"issue-{issue}",
+                str(issue),
+                requested,
+                dump_date,
+            )
+        finally:
+            for path in (wtd, meta):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            try:
+                wtd.parent.rmdir()
+            except OSError:
+                pass
+
+        elapsed = time.monotonic() - started
+        self.last_title = entry["title"]
+        self.last_seconds = elapsed
+        url = probe_url(self.site, entry["title"], req.get("start_title", ""))
+        lines = [
+            f"Computed the table for **{entry['title']}** in {elapsed:.1f}s "
+            f"({bfs_seconds:.1f}s BFS, node {entry['idx']}).",
+            f"Open it here: {url}",
+        ]
+        if canonical.casefold() != requested.casefold():
+            lines.append(f"Requested as **{requested}**; the table uses the canonical article title.")
+        if not created:
+            lines.append("Another worker had already indexed this ending, so that entry was kept.")
+        q.comment(self.repo, issue, "\n\n".join(lines))
+        q.close(self.repo, issue)
+        q.add_label(self.repo, issue, q.DONE_LABEL)
+        log(f"#{issue}: published {entry['title']} (node {entry['idx']}) in {elapsed:.1f}s")
+
+    def process_request(self, req: dict) -> str:
+        issue = int(req["number"])
+        if self.is_skippable(req):
+            return "skip"
+
+        # Claim before the slower checks so a concurrent fallback job leaves it
+        # alone.  The label is also the stale-claim marker.
+        q.add_label(self.repo, issue, q.PROCESSING_LABEL)
+        req["label_names"].add(q.PROCESSING_LABEL)
+        status = "done"
+        try:
+            try:
+                rate = q.rate_check(
+                    self.repo,
+                    req.get("author_login", ""),
+                    issue,
+                    req["createdAt"],
+                    cooldown=self.cooldown,
+                    max_open=self.max_open,
+                )
+            except Exception as exc:
+                raise RetryLater(f"rate check failed: {exc}") from exc
+            if not rate.get("allow"):
+                reason = rate.get("reason")
+                if reason == "cooldown":
+                    wait = min(int(rate.get("wait_seconds") or 0), self.cooldown)
+                    log(f"#{issue}: cooldown, waiting {wait}s")
+                    if wait:
+                        time.sleep(wait)
+                elif reason == "too_many_open":
+                    q.comment(
+                        self.repo,
+                        issue,
+                        f"You already have {rate.get('open_count', 0)} open requests "
+                        f"(limit {self.max_open}). Please wait for one to finish and resubmit.",
+                    )
+                    q.close(self.repo, issue)
+                    q.add_label(self.repo, issue, q.FAILED_LABEL)
+                    log(f"#{issue}: too many open requests")
+                    return "done"
+                elif reason == "missing_author":
+                    q.comment(self.repo, issue, "Could not identify the requesting GitHub account.")
+                    q.close(self.repo, issue)
+                    q.add_label(self.repo, issue, q.FAILED_LABEL)
+                    return "done"
+                else:
+                    raise RetryLater(rate.get("error") or f"rate check failed: {reason}")
+            self.process_claimed(req)
+        except RetryLater as exc:
+            log(f"#{issue}: will retry: {exc}")
+            status = "retry"
+        except InvalidTitle:
+            q.comment(
+                self.repo,
+                issue,
+                f"**{req['ending']}** is not a namespace-0 English Wikipedia article "
+                f"in the current snapshot. Check the spelling and try the exact article title.",
+            )
+            q.close(self.repo, issue)
+            q.add_label(self.repo, issue, q.FAILED_LABEL)
+            log(f"#{issue}: invalid title {req['ending']!r}")
+        except Exception as exc:
+            log(f"#{issue}: failed: {exc}")
+            try:
+                q.comment(
+                    self.repo,
+                    issue,
+                    f"The on-demand computation failed: `{exc}`\n\n"
+                    f"Please resubmit the request in a moment.",
+                )
+                q.close(self.repo, issue)
+                q.add_label(self.repo, issue, q.FAILED_LABEL)
+            except Exception as comment_exc:
+                log(f"#{issue}: could not report failure: {comment_exc}")
+                status = "retry"
+        finally:
+            q.remove_label(self.repo, issue, q.PROCESSING_LABEL)
+        return status
+
+    # -------------------------------------------------------------------- modes
+    def run_manual(self, ending: str) -> int:
+        request_id = self.args.request_id or f"manual-{int(time.time())}"
+        dump_date = self.dump_date()
+        resolved = self.resolve_title(ending)
+        if resolved is None:
+            log(f"not an article in this snapshot: {ending!r}")
+            return 1
+        idx, canonical = resolved
+        index = self.fetch_index()
+        found = self.existing(index, canonical, idx, dump_date)
+        if found:
+            print(
+                json.dumps(
+                    {
+                        "entry": found,
+                        "created": False,
+                        "url": probe_url(self.site, found["title"]),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        started = time.monotonic()
+        wtd, meta, bfs_seconds = self.compute(canonical, dump_date)
+        try:
+            if self.args.dry_run:
+                entry = oi.make_entry(str(wtd), str(meta), request_id, "", ending)
+                print(
+                    json.dumps(
+                        {
+                            "entry": entry,
+                            "created": False,
+                            "dry_run": True,
+                            "bfs_seconds": round(bfs_seconds, 2),
+                            "seconds": round(time.monotonic() - started, 2),
+                            "url": probe_url(self.site, entry["title"]),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+            entry, created = publish_mod.publish(
+                self.dataset,
+                str(wtd),
+                str(meta),
+                request_id,
+                "",
+                ending,
+                dump_date,
+            )
+        finally:
+            for path in (wtd, meta):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            try:
+                wtd.parent.rmdir()
+            except OSError:
+                pass
+        elapsed = time.monotonic() - started
+        self.last_title = entry["title"]
+        self.last_seconds = elapsed
+        print(
+            json.dumps(
+                {
+                    "entry": entry,
+                    "created": created,
+                    "bfs_seconds": round(bfs_seconds, 2),
+                    "seconds": round(elapsed, 2),
+                    "url": probe_url(self.site, entry["title"]),
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    def run(self) -> int:
+        q.ensure_labels(self.repo)
+        self.heartbeat(force=True)
+        started = time.monotonic()
+        try:
+            while True:
+                if self.args.max_seconds and time.monotonic() - started >= self.args.max_seconds:
+                    log("time budget reached")
+                    break
+                self.heartbeat()
+                try:
+                    requests = q.list_open_requests(self.repo)
+                except Exception as exc:
+                    log(f"cannot list requests: {exc}")
+                    if not self.args.loop:
+                        return 1
+                    time.sleep(self.poll)
+                    continue
+                self.queue_len = len(requests)
+                eligible = [r for r in requests if not self.is_skippable(r)]
+                if not eligible:
+                    if self.args.loop:
+                        time.sleep(self.poll)
+                        continue
+                    break
+                try:
+                    status = self.process_request(eligible[0])
+                except Exception as exc:
+                    log(f"worker error: {exc}")
+                    status = "retry"
+                if status == "retry":
+                    if not self.args.loop:
+                        # In Actions, give a transient GitHub/HF error a
+                        # chance to clear before the next request.
+                        time.sleep(min(30, max(self.poll, 5)))
+                    else:
+                        time.sleep(self.poll)
+        finally:
+            self.heartbeat(state="offline", force=True)
+        return 0
+
+
+def check_worker(args: argparse.Namespace) -> int:
+    raw = os.environ.get("WTB_WORKER_JSON", "")
+    force = os.environ.get("WTB_FORCE_FALLBACK", "").lower() in ("1", "true", "yes")
+    state = "unknown"
+    age = 10**9
+    if raw:
+        try:
+            data = json.loads(raw)
+            state = str(data.get("state", "unknown"))
+            seen = data.get("seen", "")
+            if seen:
+                age = (q.now_utc() - q.parse_time(seen)).total_seconds()
+        except Exception:
+            state = "invalid"
+    alive = (not force) and state == "online" and age <= args.alive_seconds
+    print(f"alive={'true' if alive else 'false'}")
+    print(f"age={int(age)}")
+    print(f"state={state}")
+    return 0
+
+
+def heartbeat_offline(args: argparse.Namespace) -> int:
+    payload = json.dumps(
+        {
+            "version": 1,
+            "seen": utc_stamp(),
+            "state": "offline",
+            "queue": 0,
+            "host": socket.gethostname(),
+            "pid": os.getpid(),
+        },
+        ensure_ascii=False,
+    )
+    return 0 if q.set_variable(args.repo, WORKER_VARIABLE, payload) else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--repo", default=DEFAULT_REPO)
+    p.add_argument("--dataset", default=DEFAULT_DATASET)
+    p.add_argument("--site", default=DEFAULT_SITE)
+    p.add_argument("--graph", default="graph")
+    p.add_argument("--wtb", default="./wtb")
+    p.add_argument("--poll", type=int, default=5)
+    p.add_argument("--cooldown", type=int, default=10)
+    p.add_argument("--max-open", type=int, default=3)
+    p.add_argument("--stale-claim", type=int, default=900)
+    p.add_argument("--threads", type=int, default=1)
+    p.add_argument("--loop", action="store_true", help="run forever (service mode)")
+    p.add_argument("--drain", action="store_true", help="process the queue, then exit")
+    p.add_argument("--max-seconds", type=int, default=0, help="stop after this many seconds")
+    p.add_argument("--ending", default="", help="process one title without an issue")
+    p.add_argument("--request-id", default="")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--no-heartbeat", action="store_true")
+    p.add_argument("--check-worker", action="store_true")
+    p.add_argument("--heartbeat-offline", action="store_true")
+    p.add_argument("--alive-seconds", type=int, default=ALIVE_SECONDS)
+    return p
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    if args.check_worker:
+        return check_worker(args)
+    if args.heartbeat_offline:
+        return heartbeat_offline(args)
+    if args.ending:
+        return Worker(args).run_manual(args.ending)
+    if not args.loop and not args.drain:
+        args.drain = True
+    return Worker(args).run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

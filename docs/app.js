@@ -1011,6 +1011,13 @@ function showError(title, message) {
 
 /* ------------------------------------------------------------------ on-demand endings */
 const ONDEMAND_REPO = 'micpilar/wikipedia-speedrun-tablebases';
+const ONDEMAND_LAST_KEY = 'wtb-ondemand-last';
+const ONDEMAND_COOLDOWN_MS = 10000;
+
+function ondemandCooldownRemaining() {
+  const last = Number(localStorage.getItem(ONDEMAND_LAST_KEY) || 0);
+  return Math.max(0, Math.ceil((ONDEMAND_COOLDOWN_MS - (Date.now() - last)) / 1000));
+}
 
 function ondemandRequestId() {
   return `od-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1047,22 +1054,27 @@ function showOndemandRequest(rawTitle, { startTitle = '', reroll = null } = {}) 
     <div class="ondemand-main">
       <div class="section-label"><span>Not precomputed yet</span><span class="aside">on-demand table</span></div>
       <h2>“${esc(title)}” has no table yet.</h2>
-      <p>The site ships exact tables for ${fmt(state.manifest?.endings || 10029)} endings. You can request this one: GitHub Actions runs the same reverse BFS over the ${fmt(state.manifest?.articles || 7260698)}-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
+      <p>The site ships exact tables for ${fmt(state.manifest?.endings || 10029)} endings. You can request this one: the worker runs the same reverse BFS over the ${fmt(state.manifest?.articles || 7260698)}-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
       ${pairLine}
       <div class="ondemand-actions">
         <button class="primary-btn" id="od-request" type="button"><svg><use href="#i-target"/></svg> Request computation</button>
         <button class="ghost-btn" id="od-check" type="button">Check again</button>
         ${reroll ? '<button class="ghost-btn" id="od-reroll" type="button">Reroll pair</button>' : ''}
       </div>
-      <p class="ondemand-note">Opens a pre-filled GitHub issue. Only repository maintainers can run the workflow. The first run can take a few minutes because it downloads the graph; later runs use a cache.</p>
+      <p class="ondemand-note">Anyone with a GitHub account can request a table. Opens a pre-filled issue; requests are limited to one per 10 seconds per user. The local worker usually answers in seconds, and GitHub Actions takes over if it is offline.</p>
     </div>
   </div>`;
   $('#od-request')?.addEventListener('click', () => {
-    const win = window.open(issueUrl, '_blank', 'noopener');
-    if (!win) {
-      toast('Allow popups to open the GitHub request', 'error');
+    const wait = ondemandCooldownRemaining();
+    if (wait > 0) {
+      toast(`Please wait ${wait}s before requesting another table.`, 'error');
       return;
     }
+    // `noopener` makes window.open() return null even when the tab opens, so
+    // do not treat a null return as a blocked popup.  The waiting card always
+    // offers a direct link to the issue.
+    window.open(issueUrl, '_blank', 'noopener');
+    localStorage.setItem(ONDEMAND_LAST_KEY, String(Date.now()));
     showOndemandWaiting(title, requestId, issueUrl);
   });
   $('#od-check')?.addEventListener('click', async () => {
@@ -1089,14 +1101,14 @@ function showOndemandWaiting(title, requestId, issueUrl) {
   el.result.innerHTML = `<div class="ondemand-card waiting">
     <div class="ondemand-icon"><div class="spinner"></div></div>
     <div class="ondemand-main">
-      <div class="section-label"><span>Waiting for GitHub Actions</span><span class="aside">${esc(requestId)}</span></div>
+      <div class="section-label"><span>Waiting for the table worker</span><span class="aside">${esc(requestId)}</span></div>
       <h2>Building the table for “${esc(title)}”.</h2>
-      <p id="od-status">This usually takes 3–10 minutes. You can leave this page; the table will be here when you come back.</p>
+      <p id="od-status">This usually takes a few seconds. You can leave this page; the table will be here when you come back.</p>
       <div class="ondemand-actions">
         <button class="primary-btn" id="od-check" type="button">Check again</button>
         <a class="ghost-btn" href="${esc(issueUrl)}" target="_blank" rel="noopener">Open the GitHub issue</a>
       </div>
-      <p class="ondemand-note">The workflow downloads the graph on its first run. Once the table is uploaded, it is merged into the ending search automatically.</p>
+      <p class="ondemand-note">The local worker answers quickly. If it is offline, GitHub Actions takes over and may take a few minutes to restore its graph cache.</p>
     </div>
   </div>`;
 
@@ -1109,15 +1121,15 @@ function showOndemandWaiting(title, requestId, issueUrl) {
     const mins = Math.floor((Date.now() - started) / 60000);
     if (mins >= 30) {
       clearInterval(timer);
-      if (status) status.textContent = 'No table after 30 minutes. Open the issue to check the workflow, or press Check again later.';
+      if (status) status.textContent = 'No table after 30 minutes. Open the issue to check the worker, or press Check again later.';
       return;
     }
     if (status) {
       status.textContent = mins < 1
-        ? 'Waiting for the workflow to start…'
+        ? 'Waiting for the worker to pick this up…'
         : mins < 5
-        ? `Still working (${mins} min). The first run downloads the graph; later runs are faster.`
-        : `Still waiting after ${mins} min. Check the GitHub issue for the workflow status.`;
+        ? `Still working (${mins} min). The local worker may be offline; GitHub Actions is the fallback.`
+        : `Still waiting after ${mins} min. Check the GitHub issue for the worker status.`;
     }
     try {
       await loadOndemand(true);
@@ -1141,7 +1153,7 @@ function showOndemandWaiting(title, requestId, issueUrl) {
       el.end.value = row.t;
       await runProbe({ start: el.start.value, end: row.t });
     } else {
-      toast('Not ready yet. The workflow usually takes a few minutes.', 'error');
+      toast('Not ready yet. Tables usually appear within seconds; the fallback can take a few minutes.', 'error');
     }
   });
 }

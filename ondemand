@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Convenience wrapper for the local on-demand worker.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "$ROOT/scripts/ondemand_service.sh" "$@"

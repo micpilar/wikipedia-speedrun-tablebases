@@ -105,20 +105,20 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_add(args: argparse.Namespace) -> int:
-    index = load_index(args.index)
-    with open(args.entry, encoding="utf-8") as f:
-        entry = json.load(f)
+def merge_entry(index: dict, entry: dict, dump_date: str = "") -> dict:
+    """Insert ``entry``, replacing the same table or title.
+
+    When ``dump_date`` is set, entries from other snapshots are dropped: the
+    index must only describe tables that match the current graph.
+    """
     if not entry.get("title") or entry.get("idx") is None:
         raise ValueError("entry needs at least title and idx")
 
-    # Replace an existing entry for the same table or the same title.  This
-    # keeps a retried workflow from creating duplicate rows.
     key = title_key(entry["title"])
     idx = int(entry["idx"])
     kept = []
     for old in index["endings"]:
-        if args.dump_date and str(old.get("dump_date") or "") != str(args.dump_date):
+        if dump_date and str(old.get("dump_date") or "") != str(dump_date):
             continue
         if int(old.get("idx", -1)) == idx or key in entry_titles(old):
             continue
@@ -127,22 +127,27 @@ def cmd_add(args: argparse.Namespace) -> int:
     kept.sort(key=lambda e: title_key(e.get("title", "")))
     index["endings"] = kept
     index["updated_utc"] = now_utc()
-    write_json(args.out, index)
-    print(f"index: {len(kept)} ending(s), wrote {args.out}", file=sys.stderr)
-    return 0
+    return index
 
 
-def cmd_entry(args: argparse.Namespace) -> int:
-    with open(args.json, encoding="utf-8") as f:
+def make_entry(
+    wtd: str,
+    meta_path: str,
+    request_id: str,
+    issue: str = "",
+    requested_title: str = "",
+) -> dict:
+    """Build one index entry from a generated ``.wtd`` and its JSON metadata."""
+    with open(meta_path, encoding="utf-8") as f:
         meta = json.load(f)
     title = norm_title(meta.get("title", ""))
     if not title:
-        raise ValueError(f"{args.json}: missing title")
-    requested = norm_title(args.requested_title or title)
+        raise ValueError(f"{meta_path}: missing title")
+    requested = norm_title(requested_title or title)
     aliases = []
     if title_key(requested) != title_key(title):
         aliases.append(requested)
-    entry = {
+    return {
         "title": title,
         "requested_title": requested,
         "aliases": aliases,
@@ -152,15 +157,35 @@ def cmd_entry(args: argparse.Namespace) -> int:
         "counts": [int(x) for x in meta["counts"]],
         "reachable": int(meta["reachable"]),
         "unreachable": int(meta["unreachable"]),
-        "bytes": os.path.getsize(args.wtd),
+        "bytes": os.path.getsize(wtd),
         "dump_date": int(meta.get("dump_date") or 0),
         "bfs_ms": int(meta.get("bfs_ms") or 0),
         "generated_utc": meta.get("generated_utc") or now_utc(),
-        "request_id": args.request_id,
-        "issue": int(args.issue) if args.issue else None,
+        "request_id": request_id,
+        "issue": int(issue) if issue else None,
     }
+
+
+def cmd_add(args: argparse.Namespace) -> int:
+    index = load_index(args.index)
+    with open(args.entry, encoding="utf-8") as f:
+        entry = json.load(f)
+    merge_entry(index, entry, args.dump_date)
+    write_json(args.out, index)
+    print(f"index: {len(index['endings'])} ending(s), wrote {args.out}", file=sys.stderr)
+    return 0
+
+
+def cmd_entry(args: argparse.Namespace) -> int:
+    entry = make_entry(
+        args.wtd,
+        args.json,
+        args.request_id,
+        args.issue,
+        args.requested_title,
+    )
     write_json(args.out, entry)
-    print(f"entry: {title} (idx {entry['idx']})", file=sys.stderr)
+    print(f"entry: {entry['title']} (idx {entry['idx']})", file=sys.stderr)
     return 0
 
 

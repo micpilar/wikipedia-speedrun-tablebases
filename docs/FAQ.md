@@ -69,10 +69,22 @@ bidirectional search instead and typically meets after a few thousand nodes; see
 [`ALGORITHM.md`](ALGORITHM.md).
 
 On the website, type any article into the ending box.  If it has no table, the
-site offers a pre-filled GitHub issue.  A maintainer opens it, the
+site offers a pre-filled GitHub issue.  Anyone with a GitHub account can submit
+one.  A local worker usually answers in seconds; if its heartbeat is stale, the
 [`ondemand` workflow](https://github.com/micpilar/wikipedia-speedrun-tablebases/blob/main/.github/workflows/ondemand.yml)
-runs the same BFS on a cached graph, uploads the table to Hugging Face, and the
-page picks it up automatically.  Only trusted issue authors can start compute.
+runs the same BFS on a cached graph.  Either path uploads the table to Hugging
+Face, and the page picks it up automatically.  Requests are limited to one per
+10 seconds per author and at most three open requests.  See
+[`ONDEMAND.md`](ONDEMAND.md) for the queue and worker details.
+
+### How long does an on-demand table take?
+
+Usually **8–15 seconds** from opening the issue to the table appearing.  The
+local worker already has the graph, so the reverse BFS takes about 4 seconds
+and the upload takes a few more.  If the laptop is offline, GitHub Actions takes
+over: it restores a 3.5 GB reverse-only graph cache, builds `wtb`, and drains the
+queue, which usually takes a few minutes.  The workflow runs on issue creation
+and every 10 minutes while a backlog exists.
 
 ### How do I add an ending?
 

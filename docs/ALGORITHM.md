@@ -52,6 +52,12 @@ Searches for different endings are completely independent.  The generator
 runs one BFS per worker thread and writes each result atomically, so it scales
 across cores and can be resumed.
 
+Generation only follows reverse edges, so `wtb gen` opens `reverse.bin` and the
+title/page-id indexes but not `forward.bin`.  On the 2026-11-01 graph a single
+`Sourdough` BFS took **3.9 s** with the reverse-only mapping, versus **7.5 s**
+when `forward.bin` was also mapped.  This also halves the graph payload used by
+the on-demand Actions cache (3.5 GB instead of 6.2 GB).
+
 ## Why not all endings?
 
 There are `|V|` possible endings.  Storing one byte per (start, ending) pair

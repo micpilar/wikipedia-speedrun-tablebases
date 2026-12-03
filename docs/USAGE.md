@@ -170,10 +170,13 @@ each table atomically.  Existing tables are skipped, so the command is
 resumable.  A single BFS on this machine takes roughly 5–20 seconds.
 
 The hosted site can run this for you.  Type an article with no precomputed table
-into the ending box and request it; a maintainer approves the GitHub issue and
-the [on-demand workflow](../.github/workflows/ondemand.yml) publishes the table
-to `ondemand/` on Hugging Face.  The browser then loads it like any other
-ending.
+into the ending box and request it.  Anyone with a GitHub account can submit the
+pre-filled issue.  The maintainer's local worker usually publishes the table in
+8–15 seconds; if it is offline, the
+[on-demand workflow](../.github/workflows/ondemand.yml) takes over and may take
+a few minutes.  The browser then loads the table from `ondemand/` on Hugging
+Face like any other ending.  Requests are limited to one per 10 seconds per
+author; see [`ONDEMAND.md`](ONDEMAND.md).
 
 ## Python
 

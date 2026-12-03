@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Shared queue helpers for on-demand ending requests.
+
+The GitHub issue tracker is the queue.  This module lists requests, parses
+titles, and enforces the per-author cooldown used by both the laptop worker and
+the GitHub Actions fallback.
+
+A request is an open issue whose title starts with ``[ending]``.  The site
+opens these issues with a pre-filled body; anyone with a GitHub account may
+submit one.  Compute is serialized by the worker, and each author is limited to
+one submission every ``--cooldown`` seconds (10 by default) and a small number
+of open requests.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+PREFIX = "[ending]"
+MAX_TITLE = 200
+PROCESSING_LABEL = "ondemand-processing"
+DONE_LABEL = "ondemand-done"
+FAILED_LABEL = "ondemand-failed"
+
+
+def clean_title(raw: str) -> str:
+    return re.sub(r"\s+", " ", str(raw).replace("_", " ")).strip()
+
+
+def issue_ending(title: str) -> str:
+    if not str(title).lower().startswith(PREFIX):
+        return ""
+    return clean_title(str(title)[len(PREFIX) :])
+
+
+def parse_start_title(body: str) -> str:
+    """Extract the start title from the site's ``Requested from`` URL."""
+    m = re.search(r"Requested from\s+(\S+)", body or "")
+    if not m:
+        return ""
+    from urllib.parse import parse_qs, urlparse
+
+    url = urlparse(m.group(1))
+    fragment = url.fragment
+    query = fragment.partition("?")[2] or url.query
+    values = parse_qs(query).get("start") or []
+    return clean_title(values[0]) if values else ""
+
+
+def parse_request_id(body: str, issue_number: str = "") -> str:
+    m = re.search(r"Request ID:\s*([A-Za-z0-9_-]+)", body or "")
+    if m:
+        return m.group(1)
+    return f"issue-{issue_number}" if issue_number else ""
+
+
+def parse_time(value: str) -> datetime:
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def utc_stamp() -> str:
+    return now_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def request_key(item: dict) -> tuple[datetime, int]:
+    """Order requests by creation time, then issue number.
+
+    GitHub timestamps have one-second resolution, so the issue number breaks
+    ties.  Without it, two issues created in the same second would both look
+    like the "first" submission and bypass the cooldown.
+    """
+    return (parse_time(item["createdAt"]), int(item.get("number", 0)))
+
+
+def gh_json(args: list[str]) -> object:
+    proc = subprocess.run(
+        ["gh", *args], check=True, capture_output=True, text=True
+    )
+    return json.loads(proc.stdout)
+
+
+def list_open_requests(repo: str, limit: int = 100) -> list[dict]:
+    data = gh_json(
+        [
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--limit",
+            str(limit),
+            "--json",
+            "number,title,author,createdAt,updatedAt,labels,body,state",
+        ]
+    )
+    out = []
+    for item in data:
+        ending = issue_ending(item.get("title", ""))
+        if not ending:
+            continue
+        item["ending"] = ending
+        item["author_login"] = (item.get("author") or {}).get("login", "")
+        item["label_names"] = {x.get("name", "") for x in item.get("labels") or []}
+        item["request_id"] = parse_request_id(item.get("body") or "", str(item["number"]))
+        item["start_title"] = parse_start_title(item.get("body") or "")
+        out.append(item)
+    out.sort(key=request_key)
+    return out
+
+
+def author_requests(repo: str, login: str, limit: int = 50) -> list[dict]:
+    data = gh_json(
+        [
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--author",
+            login,
+            "--state",
+            "all",
+            "--limit",
+            str(limit),
+            "--json",
+            "number,title,createdAt,state,labels",
+        ]
+    )
+    out = []
+    for item in data:
+        ending = issue_ending(item.get("title", ""))
+        if not ending:
+            continue
+        item["ending"] = ending
+        out.append(item)
+    return out
+
+
+def rate_check(
+    repo: str,
+    author: str,
+    issue_number: int,
+    created_at: str,
+    cooldown: int = 10,
+    max_open: int = 3,
+) -> dict:
+    """Return whether a request may run now.
+
+    ``cooldown`` spaces a user's *submissions* by that many seconds.  It is
+    measured from the issue timestamps, not from when the worker happens to
+    look at the queue, so a backlog cannot let one author flood the queue.
+    """
+    if not author:
+        return {
+            "allow": False,
+            "reason": "missing_author",
+            "wait_seconds": 0,
+            "open_count": 0,
+        }
+    created = parse_time(created_at)
+    current = (created, int(issue_number))
+    requests = author_requests(repo, author)
+    previous = [r for r in requests if request_key(r) < current]
+    wait = 0
+    if previous:
+        last = max(previous, key=request_key)
+        delta = (created - parse_time(last["createdAt"])).total_seconds()
+        wait = max(0, math.ceil(cooldown - delta))
+    open_count = sum(
+        1
+        for r in requests
+        if r.get("state") == "OPEN" and int(r.get("number", -1)) != int(issue_number)
+    )
+    if wait > 0:
+        return {
+            "allow": False,
+            "reason": "cooldown",
+            "wait_seconds": wait,
+            "open_count": open_count,
+        }
+    if open_count >= max_open:
+        return {
+            "allow": False,
+            "reason": "too_many_open",
+            "wait_seconds": 0,
+            "open_count": open_count,
+        }
+    return {"allow": True, "reason": "ok", "wait_seconds": 0, "open_count": open_count}
+
+
+def ensure_labels(repo: str) -> None:
+    labels = [
+        (PROCESSING_LABEL, "FBCA04", "The local worker or Actions is computing this table"),
+        (DONE_LABEL, "0E8A16", "The table was published"),
+        (FAILED_LABEL, "D93F0B", "The request could not be computed"),
+    ]
+    for name, color, description in labels:
+        subprocess.run(
+            [
+                "gh",
+                "label",
+                "create",
+                name,
+                "--repo",
+                repo,
+                "--color",
+                color,
+                "--description",
+                description,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+
+def add_label(repo: str, issue: int, label: str) -> None:
+    subprocess.run(
+        ["gh", "issue", "edit", str(issue), "--repo", repo, "--add-label", label],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def remove_label(repo: str, issue: int, label: str) -> None:
+    subprocess.run(
+        ["gh", "issue", "edit", str(issue), "--repo", repo, "--remove-label", label],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def comment(repo: str, issue: int, body: str) -> None:
+    subprocess.run(
+        ["gh", "issue", "comment", str(issue), "--repo", repo, "--body", body],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def close(repo: str, issue: int) -> None:
+    subprocess.run(
+        ["gh", "issue", "close", str(issue), "--repo", repo],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def set_variable(repo: str, name: str, value: str) -> bool:
+    proc = subprocess.run(
+        ["gh", "variable", "set", name, "--repo", repo, "--body", value],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        print(f"ondemand_queue: cannot set {name}: {proc.stderr.strip()}", file=sys.stderr)
+        return False
+    return True
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check")
+    c.add_argument("--repo", required=True)
+    c.add_argument("--author", required=True)
+    c.add_argument("--issue", required=True, type=int)
+    c.add_argument("--created", required=True)
+    c.add_argument("--cooldown", type=int, default=10)
+    c.add_argument("--max-open", type=int, default=3)
+    l = sub.add_parser("list")
+    l.add_argument("--repo", required=True)
+    sub.add_parser("labels").add_argument("--repo", required=True)
+    args = p.parse_args()
+
+    try:
+        if args.cmd == "check":
+            result = rate_check(
+                args.repo,
+                args.author,
+                args.issue,
+                args.created,
+                cooldown=args.cooldown,
+                max_open=args.max_open,
+            )
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if args.cmd == "list":
+            requests = list_open_requests(args.repo)
+            print(json.dumps(requests, ensure_ascii=False, indent=2))
+            return 0
+        if args.cmd == "labels":
+            ensure_labels(args.repo)
+            print("labels ready", file=sys.stderr)
+            return 0
+    except Exception as exc:
+        print(json.dumps({"allow": False, "reason": "error", "error": str(exc)}))
+        return 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

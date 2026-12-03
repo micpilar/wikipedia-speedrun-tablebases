@@ -203,7 +203,7 @@ int cmd_gen(int argc, char** argv) {
     if (threads < 1) threads = 1;
 
     Graph g;
-    g.open(graph_dir);
+    g.open(graph_dir, /*need_forward=*/false);
     Titles titles;
     titles.open(graph_dir + "/titles.bin");
     AllTitles all;

@@ -221,21 +221,45 @@ data shards are served from the Hugging Face dataset with CORS enabled.
 
 The 10,029 precomputed endings cover the vital-article lists, but the graph can
 answer any namespace-0 article. When a requested ending has no table, the site
-offers a pre-filled GitHub issue. A repository maintainer opens it, and the
-[`ondemand`](.github/workflows/ondemand.yml) workflow:
+offers a pre-filled GitHub issue. **Anyone with a GitHub account can submit
+one**; requests are serialized and limited to one per 10 seconds per author
+(and at most three open requests).
 
-1. downloads (or restores from Actions cache) the 6.2 GB graph;
-2. builds `wtb` and runs the same reverse BFS used for the snapshot;
-3. uploads the `.wtd` and its JSON metadata to `ondemand/` on Hugging Face;
-4. merges the new entry into `ondemand/index.json`;
-5. comments the live probe URL on the issue and closes it.
+The fast path is a worker on the machine that already has `graph/` and `wtb`:
+
+1. it claims the issue and resolves the title against the current snapshot;
+2. it runs the same reverse BFS used for the snapshot (about 4 seconds);
+3. it uploads the `.wtd` and its JSON metadata to `ondemand/` on Hugging Face;
+4. it merges the new entry into `ondemand/index.json`;
+5. it comments the live probe URL on the issue and closes it.
+
+A typical local round trip is **8–15 seconds**, mostly upload time. The worker
+publishes a heartbeat to the repository variable `ONDEMAND_WORKER`. If the
+heartbeat is older than three minutes, the
+[`ondemand`](.github/workflows/ondemand.yml) workflow takes over on GitHub
+Actions. The fallback restores a **reverse-only** graph cache (3.5 GB instead of
+6.2 GB) and drains the queue; it is slower because it must restore the graph and
+build `wtb` first.
+
+The worker is a systemd user service with a small control script:
+
+```sh
+./ondemand install     # write ~/.config/systemd/user/wikipedia-ondemand.service
+./ondemand enable      # start now and at login
+./ondemand status      # service, heartbeat, and queue
+./ondemand logs        # follow the journal
+./ondemand stop        # stop and mark the heartbeat offline
+```
+
+`./ondemand --help` lists the rest. Linger is enabled for this account, so the
+service keeps running while the user is logged out as long as the machine is on.
+Stop the worker before replacing `graph/` during a snapshot rebuild.
 
 The browser polls `ondemand/index.json`, then fetches the new table exactly like a
-precomputed ending. Computation takes about 10 seconds of BFS on a laptop; the
-first Actions run is dominated by the graph download. Only trusted issue authors
-trigger compute, and the job is serialized so two requests cannot overwrite the
-index. No article text or links are stored in the repository; only derived tables
-and metadata reach Hugging Face.
+precomputed ending. No article text or links are stored in the repository; only
+derived tables and metadata reach Hugging Face. See
+[`docs/ONDEMAND.md`](docs/ONDEMAND.md) for the queue protocol and fallback
+details.
 
 For local development:
 
@@ -370,6 +394,12 @@ Generation is parallel across 8 threads. Level 3 took 20 min 41 s for 1,003
 tables; Level 4 took 2 h 35 min and wrote 9,026 new tables (1,001 were reused),
 about 0.97 new tables/s.
 
+Generation only walks reverse edges, so `wtb gen` no longer maps `forward.bin`.
+On this laptop a single `Sourdough` table took **3.9 s** of BFS with the
+reverse-only graph, versus **7.5 s** when `forward.bin` was also mapped. The
+Actions fallback uses the same reverse-only layout: 3.5 GB of graph files
+instead of 6.2 GB.
+
 Every ending has the same reachable core: all 10,029 tables mark exactly
 7,258,517 articles reachable and 2,181 unreachable. The distances differ; the
 reachable set does not. That is a property of this snapshot's giant component, not
@@ -419,6 +449,8 @@ More in [`docs/FAQ.md`](docs/FAQ.md), [`docs/ALGORITHM.md`](docs/ALGORITHM.md) a
 ```
 src/                 C++20 graph builder, BFS generator, probe and index tools
 scripts/             download, build, generate, validate, Python reader, site data
+scripts/ondemand_*   queue, worker, publisher, and request parser
+ondemand             control script for the local systemd worker
 endings/             vital-article lists and resolution notes
 graph/               generated graph binaries (ignored)
 index/               finalized ending manifest and metadata

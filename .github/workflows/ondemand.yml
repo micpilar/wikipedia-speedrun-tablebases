@@ -1,13 +1,18 @@
 name: Compute on-demand ending
 
-# A maintainer opens an issue titled "[ending] Article title" from the site.
-# The workflow builds the reverse-BFS table for that ending, uploads it next to
-# the other tables on Hugging Face, adds it to ondemand/index.json, and closes
-# the issue.  Nothing is computed for untrusted issue authors.
+# The fast path is the maintainer's laptop worker (see scripts/ondemand_worker.py
+# and ./ondemand).  This workflow is the fallback: it runs when that worker's
+# heartbeat is stale, or when a maintainer dispatches a title manually.
+#
+# Anyone with a GitHub account can open an "[ending] Article" issue from the
+# site.  Requests are serialized and each author is limited to one submission
+# every 10 seconds by scripts/ondemand_queue.py.
 
 on:
   issues:
     types: [opened]
+  schedule:
+    - cron: "*/10 * * * *"
   workflow_dispatch:
     inputs:
       ending:
@@ -31,7 +36,7 @@ env:
 jobs:
   compute:
     if: >
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name != 'issues' ||
       (github.event.issue != null &&
        startsWith(github.event.issue.title, '[ending]'))
     runs-on: ubuntu-latest
@@ -39,181 +44,91 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Parse request
-        id: request
-        run: python3 scripts/ondemand_request.py
-
-      - name: Reject invalid request
-        if: steps.request.outputs.valid != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ISSUE: ${{ steps.request.outputs.issue_number }}
-          REASON: ${{ steps.request.outputs.reason }}
-        run: |
-          if [ -n "$ISSUE" ]; then
-            gh issue comment "$ISSUE" --body "${REASON:-This request is not valid.}"
-            gh issue close "$ISSUE"
-          fi
-
-      - name: Fetch current on-demand index
-        if: steps.request.outputs.valid == 'true'
-        run: |
-          mkdir -p /tmp/od
-          if curl -fsSL "$DATA_BASE/ondemand/index.json" -o /tmp/od/index.json; then
-            echo "downloaded ondemand/index.json"
-          else
-            printf '{"version":1,"updated_utc":"","endings":[]}\n' > /tmp/od/index.json
-          fi
-
       - name: Read snapshot date
         id: snapshot
-        if: steps.request.outputs.valid == 'true'
         run: |
           DUMP_DATE=$(python3 -c 'import json; print(json.loads(open("index/metadata.jsonl").readline())["dump_date"])')
           test -n "$DUMP_DATE"
           echo "dump_date=$DUMP_DATE" >> "$GITHUB_OUTPUT"
 
-      - name: Check for an existing table
-        id: existing
-        if: steps.request.outputs.valid == 'true'
+      - name: Check local worker
+        id: worker
         env:
-          ENDING: ${{ steps.request.outputs.ending }}
-          DUMP_DATE: ${{ steps.snapshot.outputs.dump_date }}
-        run: |
-          python3 scripts/ondemand_index.py check --index /tmp/od/index.json --title "$ENDING" --dump-date "$DUMP_DATE" --out /tmp/od/check.json
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          d = json.load(open('/tmp/od/check.json'))
-          print('found=' + ('true' if d['found'] else 'false'))
-          if d['found']:
-              print('idx=' + str(d['entry']['idx']))
-          PY
+          WTB_WORKER_JSON: ${{ vars.ONDEMAND_WORKER }}
+          WTB_FORCE_FALLBACK: ${{ github.event_name == 'workflow_dispatch' }}
+        run: python3 scripts/ondemand_worker.py --check-worker
 
-      - name: Report existing table
-        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ISSUE: ${{ steps.request.outputs.issue_number }}
-          ENDING: ${{ steps.request.outputs.ending }}
-        run: |
-          if [ -n "$ISSUE" ]; then
-            URL=$(python3 -c 'import sys,urllib.parse; print(sys.argv[1] + "/#/probe?end=" + urllib.parse.quote(sys.argv[2]))' "$SITE" "$ENDING")
-            gh issue comment "$ISSUE" --body "This ending already has a table: $URL"
-            gh issue close "$ISSUE"
-          fi
-
-      - name: Restore graph cache
-        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+      - name: Restore reverse-only graph cache
         id: graph-cache
-        uses: actions/cache@v4
+        if: steps.worker.outputs.alive != 'true'
+        uses: actions/cache/restore@v4
         with:
           path: graph
-          key: graph-${{ steps.snapshot.outputs.dump_date }}-v1
+          key: graph-rev-${{ steps.snapshot.outputs.dump_date }}-v2
 
-      - name: Download graph
-        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
+      - name: Download reverse-only graph
+        if: steps.worker.outputs.alive != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p graph
-          for f in meta.txt all_titles.bin titles.bin pageids.bin forward.bin reverse.bin; do
-            echo "downloading graph/$f"
-            curl -fL --retry 5 --retry-delay 3 -o "graph/$f" "$DATA_BASE/graph/$f"
-          done
+          printf '%s\n' meta.txt all_titles.bin titles.bin pageids.bin reverse.bin |
+            xargs -P 3 -I{} sh -c '
+              echo "downloading graph/$1"
+              curl -fL --retry 5 --retry-delay 3 -o "graph/$1" "$2/graph/$1"
+            ' _ {} "$DATA_BASE"
           test -s graph/meta.txt
+          test -s graph/reverse.bin
           EXPECTED=$(awk -F'\t' 'NR==2 {print $5 + $6}' index/endings.tsv)
           ACTUAL=$(awk '$1 == "articles" {print $2}' graph/meta.txt)
           echo "graph articles: $ACTUAL (index expects $EXPECTED)"
           test -n "$EXPECTED"
           test "$ACTUAL" = "$EXPECTED"
 
+      - name: Save reverse-only graph cache
+        if: steps.worker.outputs.alive != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: graph
+          key: graph-rev-${{ steps.snapshot.outputs.dump_date }}-v2
+
       - name: Install build dependencies
-        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+        if: steps.worker.outputs.alive != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libzstd-dev zlib1g-dev libomp-dev
           python3 -m pip install --upgrade huggingface_hub
 
       - name: Build wtb
-        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+        if: steps.worker.outputs.alive != 'true'
         run: make -j"$(nproc)"
 
-      - name: Compute table
-        id: compute
-        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
+      - name: Process queue
+        if: steps.worker.outputs.alive != 'true'
         env:
-          ENDING: ${{ steps.request.outputs.ending }}
-          REQUEST_ID: ${{ steps.request.outputs.request_id }}
-          ISSUE: ${{ steps.request.outputs.issue_number }}
-        run: |
-          set -euo pipefail
-          DUMP_DATE=$(awk '$1=="dump_date"{print $2}' graph/meta.txt)
-          printf '%s\n' "$ENDING" > /tmp/od/endings.txt
-          ./wtb gen --graph graph --endings /tmp/od/endings.txt --out /tmp/od/out \
-            --threads "$(nproc)" --date "$DUMP_DATE" --force
-          WTD=$(find /tmp/od/out -name '*.wtd' | head -1)
-          if [ -z "$WTD" ]; then
-            echo "wtb gen did not produce a .wtd file" >&2
-            exit 1
-          fi
-          JSON="${WTD%.wtd}.json"
-          if [ ! -s "$JSON" ]; then
-            echo "missing metadata file $JSON" >&2
-            exit 1
-          fi
-          IDX=$(basename "$WTD" .wtd)
-          {
-            echo "idx=$IDX"
-            echo "wtd=$WTD"
-            echo "json=$JSON"
-          } >> "$GITHUB_OUTPUT"
-          python3 scripts/ondemand_index.py entry \
-            --wtd "$WTD" --json "$JSON" \
-            --request-id "$REQUEST_ID" --issue "$ISSUE" \
-            --requested-title "$ENDING" --out /tmp/od/entry.json
-          python3 scripts/ondemand_index.py add \
-            --index /tmp/od/index.json --entry /tmp/od/entry.json \
-            --dump-date "$DUMP_DATE" --out /tmp/od/index-new.json
-
-      - name: Upload table and index
-        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
-        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          WTD: ${{ steps.compute.outputs.wtd }}
-          JSON: ${{ steps.compute.outputs.json }}
+          ENDING: ${{ github.event.inputs.ending }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          hf upload "$DATASET" "$WTD" "ondemand/$(basename "$WTD")" --repo-type dataset
-          hf upload "$DATASET" "$JSON" "ondemand/$(basename "$JSON")" --repo-type dataset
-          hf upload "$DATASET" /tmp/od/index-new.json ondemand/index.json --repo-type dataset
-
-      - name: Report success
-        if: steps.request.outputs.valid == 'true' && steps.existing.outputs.found != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ISSUE: ${{ steps.request.outputs.issue_number }}
-          ENDING: ${{ steps.request.outputs.ending }}
-          IDX: ${{ steps.compute.outputs.idx }}
-        run: |
-          if [ -n "$ISSUE" ]; then
-            python3 - <<'PY'
-          import os, urllib.parse
-          site = os.environ["SITE"]
-          ending = os.environ["ENDING"]
-          idx = os.environ["IDX"]
-          url = site + "/#/probe?end=" + urllib.parse.quote(ending)
-          body = f"Computed the table for **{ending}** (node {idx}). Open it here: {url}\n"
-          with open("/tmp/od/comment.md", "w", encoding="utf-8") as f:
-              f.write(body)
-          PY
-            gh issue comment "$ISSUE" --body-file /tmp/od/comment.md
-            gh issue close "$ISSUE"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            python3 scripts/ondemand_worker.py \
+              --ending "$ENDING" \
+              --request-id "dispatch-$RUN_ID" \
+              --no-heartbeat
+          else
+            python3 scripts/ondemand_worker.py \
+              --drain \
+              --max-seconds 2100 \
+              --stale-claim 900 \
+              --no-heartbeat
           fi
 
-      - name: Report failure
-        if: failure() && steps.request.outputs.issue_number != ''
+      - name: Report fallback failure
+        if: failure() && github.event_name == 'issues'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ISSUE: ${{ steps.request.outputs.issue_number }}
+          ISSUE: ${{ github.event.issue.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh issue comment "$ISSUE" --body "The on-demand computation failed. See the [Actions log]($RUN_URL)."
+          gh issue comment "$ISSUE" --body "The GitHub Actions fallback failed. See the [Actions log]($RUN_URL)."
