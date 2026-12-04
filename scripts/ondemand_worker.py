@@ -167,7 +167,7 @@ class Worker:
 
     def fetch_index(self) -> dict:
         try:
-            return publish_mod.fetch_index(publish_mod.HfApi(), self.dataset)
+            return publish_mod.read_index(self.dataset)
         except Exception as exc:
             raise RetryLater(f"cannot read ondemand/index.json: {exc}") from exc
 

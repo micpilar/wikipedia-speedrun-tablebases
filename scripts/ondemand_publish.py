@@ -18,20 +18,29 @@ import tempfile
 import time
 from pathlib import Path
 
-from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
-from huggingface_hub.errors import EntryNotFoundError
-from huggingface_hub.utils import disable_progress_bars
-
 import ondemand_index as oi
-
-# The worker runs under systemd; progress bars would fill the journal with
-# control characters and blob messages.
-disable_progress_bars()
 
 INDEX_PATH = "ondemand/index.json"
 
 
-def fetch_index(api: HfApi, dataset: str, revision: str | None = None) -> dict:
+def _prepare_hf() -> None:
+    """Keep Hugging Face imports out of the check-worker path.
+
+    ``ondemand_worker.py --check-worker`` runs before the Actions dependency
+    install, so importing this module must not require ``huggingface_hub``.
+    """
+    from huggingface_hub.utils import disable_progress_bars
+
+    # The worker runs under systemd; progress bars would fill the journal with
+    # control characters and blob messages.
+    disable_progress_bars()
+
+
+def fetch_index(api: "HfApi", dataset: str, revision: str | None = None) -> dict:
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
+
+    _prepare_hf()
     try:
         path = hf_hub_download(
             repo_id=dataset,
@@ -45,19 +54,30 @@ def fetch_index(api: HfApi, dataset: str, revision: str | None = None) -> dict:
     return oi.load_index(path)
 
 
+def read_index(dataset: str, token: str | None = None) -> dict:
+    """Read the current index without requiring a caller-created HfApi."""
+    from huggingface_hub import HfApi
+
+    api = HfApi(token=token or os.environ.get("HF_TOKEN") or None)
+    return fetch_index(api, dataset)
+
+
 def is_conflict(exc: Exception) -> bool:
     response = getattr(exc, "response", None)
     return getattr(response, "status_code", None) in (409, 412, 428)
 
 
 def upload_table(
-    api: HfApi,
+    api: "HfApi",
     dataset: str,
     wtd: str,
     meta: str,
     title: str,
     retries: int = 3,
 ) -> None:
+    from huggingface_hub import CommitOperationAdd
+
+    _prepare_hf()
     operations = [
         CommitOperationAdd(
             path_in_repo=f"ondemand/{Path(wtd).name}",
@@ -84,7 +104,7 @@ def upload_table(
 
 
 def merge_index(
-    api: HfApi,
+    api: "HfApi",
     dataset: str,
     entry: dict,
     dump_date: str,
@@ -95,6 +115,9 @@ def merge_index(
     ``created`` is false when another writer already published this ending;
     in that case the existing entry wins.
     """
+    from huggingface_hub import CommitOperationAdd
+
+    _prepare_hf()
     for attempt in range(retries):
         info = api.dataset_info(dataset)
         index = fetch_index(api, dataset, revision=info.sha)
@@ -136,6 +159,8 @@ def publish(
     dump_date: str = "",
     token: str | None = None,
 ) -> tuple[dict, bool]:
+    from huggingface_hub import HfApi
+
     entry = oi.make_entry(wtd, meta, request_id, issue, requested_title)
     if not dump_date:
         dump_date = str(entry.get("dump_date") or "")
