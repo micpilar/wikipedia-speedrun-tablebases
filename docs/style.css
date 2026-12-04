@@ -58,7 +58,6 @@ body {
   font-size: 15px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
   overflow-x: hidden;
 }
 body::before {
@@ -721,7 +720,11 @@ button.delta-chip:hover { border-color: var(--accent); color: var(--ink); }
 }
 @media (max-width: 680px) {
   :root { --header-h: 60px; }
-  .site-header { gap: 10px; padding: 0 14px; }
+  /* A blurred sticky header over a scrolling page is the main paint cost on
+     phones.  Use an almost-opaque bar and drop the fixed grid layer. */
+  .site-header { gap: 10px; padding: 0 14px; backdrop-filter: none; background: color-mix(in srgb, var(--bg) 97%, transparent); }
+  body::before { background: radial-gradient(760px 420px at 50% -8%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%); }
+  body::after { display: none; }
   .brand-text { display: none; }
   .header-actions a.icon-btn { display: none; }
   .main-nav { gap: 0; margin-left: 0; }

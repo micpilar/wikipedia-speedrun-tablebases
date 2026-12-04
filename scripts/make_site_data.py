@@ -6,7 +6,7 @@ small, independently fetchable shards:
 
     site_data/
       manifest.json          stats, chunk sizes, data URLs
-      endings.json.gz        all 10,029 endings + layer counts
+      endings.json.gz        compact ending index (title, ids, max, layer 1, bytes, mean)
       unreachable.json.gz    sorted node ids with no path to any ending
       compare.json.gz        per-ending distance changes vs the previous dump
       titles/000.gz ...      node id -> title, 256 contiguous chunks
@@ -44,9 +44,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tablebase import WTD, WTD_MAGIC, zstd_decompress
 
-N_TITLE_CHUNKS = 256
-N_FORWARD_CHUNKS = 4096
-N_PAGEID_BUCKETS = 256
+N_TITLE_CHUNKS = 1024
+N_FORWARD_CHUNKS = 8192
+N_PAGEID_BUCKETS = 1024
 
 DATASET_BASE = (
     "https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases"
@@ -107,6 +107,18 @@ class Forward:
         )
 
 
+def normalize_endings(rows: list) -> list:
+    """Backfill compact fields when reading an index written by an older build."""
+    for r in rows:
+        if "l1" not in r:
+            counts = r.get("c") or []
+            r["l1"] = counts[1] if len(counts) > 1 else 0
+        if "n" not in r:
+            counts = r.get("c") or []
+            r["n"] = sum(counts[:255])
+    return rows
+
+
 def build_endings(graph_dir: str, index_dir: str, out: str) -> dict:
     meta_path = os.path.join(index_dir, "metadata.jsonl")
     rows = []
@@ -125,12 +137,14 @@ def build_endings(graph_dir: str, index_dir: str, out: str) -> dict:
                     "t": j["title"],
                     "p": j["page_id"],
                     "d": j["max_distance"],
-                    "c": counts,
-                    "u": j["unreachable"],
+                    # The browser only needs layer 1 and the mean.  Full 256-way
+                    # counts live in the .wtd header; keeping them here doubled
+                    # the critical download on phones.
+                    "l1": counts[1] if len(counts) > 1 else 0,
                     "b": j["file_bytes"],
                     "m": round(mean, 4),
-                    "ms": j["bfs_ms"],
-                    "g": j.get("generated_utc", ""),
+                    "n": reachable,
+                    "u": j["unreachable"],
                 }
             )
     rows.sort(key=lambda r: r["t"].encode("utf-8"))
@@ -297,13 +311,13 @@ def build_title_chunks(titles: Titles, out: str, workers: int, skip: bool) -> di
         for u in range(start, end):
             lines.append(f"{u}\t{titles.get(u)}")
         raw = ("\n".join(lines) + "\n").encode("utf-8")
-        write_gz(os.path.join(directory, f"{c:03d}.gz"), raw)
+        write_gz(os.path.join(directory, f"{c:04d}.gz"), raw)
         index.append((c, start, end, titles.get(start)))
 
     todo = [
         c
         for c in range(N_TITLE_CHUNKS)
-        if not (skip and exists(os.path.join(directory, f"{c:03d}.gz")))
+        if not (skip and exists(os.path.join(directory, f"{c:04d}.gz")))
     ]
     log(f"titles: chunk size {chunk}, {len(todo)} chunks to build")
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -333,20 +347,20 @@ def build_pageid_buckets(pageids_path: str, out: str, workers: int, skip: bool) 
     os.makedirs(directory, exist_ok=True)
 
     def make(b: int) -> int:
-        mask = (pageids & 0xFF) == b
+        mask = (pageids & 0x3FF) == b
         ps = pageids[mask]
         us = np.flatnonzero(mask).astype("<u4")
         order = np.argsort(ps, kind="stable")
         pairs = np.empty((len(ps), 2), dtype="<u4")
         pairs[:, 0] = ps[order]
         pairs[:, 1] = us[order]
-        write_gz(os.path.join(directory, f"{b:02x}.gz"), pairs.tobytes())
+        write_gz(os.path.join(directory, f"{b:03x}.gz"), pairs.tobytes())
         return len(ps)
 
     todo = [
         b
         for b in range(N_PAGEID_BUCKETS)
-        if not (skip and exists(os.path.join(directory, f"{b:02x}.gz")))
+        if not (skip and exists(os.path.join(directory, f"{b:03x}.gz")))
     ]
     log(f"pageids: {len(todo)} buckets to build")
     total = 0
@@ -493,15 +507,15 @@ def main(argv=None) -> int:
         else:
             raise SystemExit("endings.json.gz missing; rebuild with --only endings")
 
-    rows = endings["rows"]
+    rows = normalize_endings(endings["rows"])
     compressed = sum(r["b"] for r in rows)
-    reachable = sum(sum(r["c"][:255]) for r in rows) // len(rows)
-    weighted_num = sum(sum(d * r["c"][d] for d in range(len(r["c"]))) for r in rows)
-    weighted_den = sum(sum(r["c"][:255]) for r in rows)
+    reachable = sum(r["n"] for r in rows) // len(rows)
+    weighted_num = sum(r["m"] * r["n"] for r in rows)
+    weighted_den = sum(r["n"] for r in rows)
     hist = {}
     for r in rows:
         hist[str(r["d"])] = hist.get(str(r["d"]), 0) + 1
-    top_layer1 = sorted(rows, key=lambda r: r["c"][1], reverse=True)[:8]
+    top_layer1 = sorted(rows, key=lambda r: r["l1"], reverse=True)[:8]
     top_mean = sorted(rows, key=lambda r: r["m"])[:5]
     slowest = sorted(rows, key=lambda r: r["d"], reverse=True)[:6]
     gm = graph_meta(os.path.join(args.graph, "meta.txt"))
@@ -531,7 +545,7 @@ def main(argv=None) -> int:
         "unreachable": int(rows[0]["u"]),
         "top_in_degree": top_in_degree(args.graph, titles),
         "top_layer1": [
-            {"title": r["t"], "idx": r["i"], "layer1": r["c"][1], "mean": r["m"]}
+            {"title": r["t"], "idx": r["i"], "layer1": r["l1"], "mean": r["m"]}
             for r in top_layer1
         ],
         "closest_endings": [

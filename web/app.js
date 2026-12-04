@@ -1,14 +1,15 @@
 /* WikiSpeed Tablebases — dependency-free static probe.
  *
  * Data flow:
- *   endings.json.gz          list of precomputed endings + layer counts
+ *   endings.json.gz          compact list of precomputed endings
  *   endings/<hex>/<idx>.wtd  one uint8 distance per article (zstd)
- *   titles/NNN.gz            node id -> title (256 chunks)
- *   pageids/XX.gz            page id -> node id (256 buckets)
- *   forward/NNNN.gz          delta-coded out-links (4096 chunks)
+ *   titles/NNNN.gz           node id -> title (1,024 chunks)
+ *   pageids/XXX.gz           page id -> node id (1,024 buckets)
+ *   forward/NNNN.gz          delta-coded out-links (8,192 chunks)
  *
- * The only runtime API call is title resolution / autocomplete against the
- * Wikipedia action API.  All distance and path queries are local.
+ * Tables are fetched and decompressed in table-worker.js.  The only runtime
+ * API calls are title resolution and autocomplete against the Wikipedia
+ * action API; all distance and path queries are local.
  */
 'use strict';
 
@@ -22,6 +23,7 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 const nf = new Intl.NumberFormat('en-US');
 const fmt = (n) => nf.format(n);
+const collator = new Intl.Collator('en');
 const compact = (n) => {
   if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + 'B';
   if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M';
@@ -36,6 +38,7 @@ const wikiUrl = (title) =>
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pad = (n, w) => String(n).padStart(w, '0');
 const hex2 = (n) => (n & 0xff).toString(16).padStart(2, '0');
+const hex3 = (n) => (n & 0x3ff).toString(16).padStart(3, '0');
 const norm = (s) => {
   s = s.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
   if (s && s[0] >= 'a' && s[0] <= 'z') s = s[0].toUpperCase() + s.slice(1);
@@ -78,6 +81,12 @@ const state = {
   forward: new Map(),
   layerCache: new Map(),
   opensearch: new Map(),
+  titlePending: new Map(),
+  forwardPending: new Map(),
+  tbPending: new Map(),
+  tableWorker: undefined,
+  tablePending: new Map(),
+  tableSeq: 0,
   start: null,
   current: null,
   probeSeq: 0,
@@ -159,7 +168,7 @@ async function fetchBytes(url) {
     let last;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const res = await fetch(url, { mode: 'cors', credentials: 'omit' });
+        const res = await fetch(url, { mode: 'cors' });
         if (!res.ok) {
           const err = new Error(res.status === 404 ? 'not-found' : `HTTP ${res.status}`);
           err.status = res.status;
@@ -178,7 +187,7 @@ async function fetchBytes(url) {
   }
 }
 async function fetchJSON(url) {
-  const r = await fetch(url, { mode: 'cors', credentials: 'omit', headers: { Accept: 'application/json' } });
+  const r = await fetch(url, { mode: 'cors', headers: { Accept: 'application/json' } });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
@@ -232,11 +241,13 @@ async function loadCore() {
     state.manifest = manifest;
     const raw = await fetchBytes(`${SITE_BASE}/endings.json.gz`);
     state.endings = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
-    state.endings.sort((a, b) => a.t.localeCompare(b.t, 'en'));
     for (const e of state.endings) {
+      e.l1 = Number(e.l1 ?? e.c?.[1] ?? 0);
+      e.tl = e.t.toLowerCase();
       state.endingMap.set(e.t, e);
       state.endingLower.set(e.t.toLowerCase(), e);
     }
+    state.endings.sort((a, b) => collator.compare(a.t, b.t));
     el.snapshot.textContent = manifest.snapshot;
     document.title = 'WikiSpeed Tablebases — ' + manifest.snapshot;
     for (const node of $$('[data-snapshot]')) node.textContent = manifest.snapshot;
@@ -262,9 +273,11 @@ async function loadOndemand(force = false) {
       if (snap && e.dump_date && Number(e.dump_date) !== snap) continue;
       const row = {
         t: e.title,
+        tl: String(e.title).toLowerCase(),
         p: e.page_id,
         i: Number(e.idx),
         d: Number(e.max || 0),
+        l1: Number((Array.isArray(e.counts) && e.counts[1]) || 0),
         c: Array.isArray(e.counts) ? e.counts : [],
         bytes: Number(e.bytes || 0),
         generated: e.generated_utc || '',
@@ -280,7 +293,7 @@ async function loadOndemand(force = false) {
         state.ondemandLower.set(String(alias).toLowerCase(), row);
       }
     }
-    state.ondemandRows.sort((a, b) => a.t.localeCompare(b.t, 'en'));
+    state.ondemandRows.sort((a, b) => collator.compare(a.t, b.t));
   } catch (e) {
     // No on-demand tables yet, or the host is offline.  The precomputed set
     // still works, so this is not fatal.
@@ -310,6 +323,10 @@ async function getTitleIndex() {
   return state.titleIndex;
 }
 
+function chunking() {
+  return state.manifest?.chunking || { title_chunks: 1024, pageid_buckets: 1024, forward_chunks: 8192 };
+}
+
 async function getTitleChunk(c) {
   if (state.titleChunks.has(c)) {
     const v = state.titleChunks.get(c);
@@ -317,21 +334,31 @@ async function getTitleChunk(c) {
     state.titleChunks.set(c, v);
     return v;
   }
-  const raw = await fetchBytes(`${SITE_BASE}/titles/${pad(c, 3)}.gz`);
-  const text = new TextDecoder().decode(await gunzip(raw));
-  const byIdx = new Map();
-  const byTitle = new Map();
-  for (const line of text.split('\n')) {
-    if (!line) continue;
-    const tab = line.indexOf('\t');
-    const idx = Number(line.slice(0, tab));
-    const title = line.slice(tab + 1);
-    byIdx.set(idx, title);
-    byTitle.set(title, idx);
+  if (state.titlePending.has(c)) return state.titlePending.get(c);
+  const p = (async () => {
+    const width = String(chunking().title_chunks - 1).length;
+    const raw = await fetchBytes(`${SITE_BASE}/titles/${pad(c, width)}.gz`);
+    const text = new TextDecoder().decode(await gunzip(raw));
+    const byIdx = new Map();
+    const byTitle = new Map();
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      const tab = line.indexOf('\t');
+      const idx = Number(line.slice(0, tab));
+      const title = line.slice(tab + 1);
+      byIdx.set(idx, title);
+      byTitle.set(title, idx);
+    }
+    const chunk = { byIdx, byTitle };
+    lru(state.titleChunks, c, chunk, 8);
+    return chunk;
+  })();
+  state.titlePending.set(c, p);
+  try {
+    return await p;
+  } finally {
+    state.titlePending.delete(c);
   }
-  const chunk = { byIdx, byTitle };
-  lru(state.titleChunks, c, chunk, 8);
-  return chunk;
 }
 
 async function getTitles(ids) {
@@ -377,7 +404,9 @@ async function getPageidBucket(b) {
     state.pageidBuckets.set(b, v);
     return v;
   }
-  const raw = await fetchBytes(`${SITE_BASE}/pageids/${hex2(b)}.gz`);
+  const buckets = chunking().pageid_buckets;
+  const name = buckets > 256 ? hex3(b) : hex2(b);
+  const raw = await fetchBytes(`${SITE_BASE}/pageids/${name}.gz`);
   const buf = await gunzip(raw);
   lru(state.pageidBuckets, b, buf, 8);
   return buf;
@@ -385,7 +414,8 @@ async function getPageidBucket(b) {
 
 async function nodeForPageid(pid) {
   pid = pid >>> 0;
-  const b = pid & 0xff;
+  const buckets = chunking().pageid_buckets;
+  const b = pid & (buckets - 1);
   const buf = await getPageidBucket(b);
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const n = buf.byteLength >> 3;
@@ -457,6 +487,66 @@ function parseWtd(buf, expectedIdx) {
   return { dist, counts, max, pageid, bytes: csize, usize, mean: reach ? sum / reach : 0 };
 }
 
+function tableWorker() {
+  if (state.tableWorker !== undefined) return state.tableWorker;
+  if (typeof Worker === 'undefined') {
+    state.tableWorker = null;
+    return null;
+  }
+  let worker;
+  try {
+    worker = new Worker('table-worker.js');
+  } catch {
+    state.tableWorker = null;
+    return null;
+  }
+  worker.onmessage = (e) => {
+    const pending = state.tablePending.get(e.data.id);
+    if (!pending) return;
+    state.tablePending.delete(e.data.id);
+    if (e.data.ok) {
+      pending.resolve(e.data);
+    } else {
+      const err = new Error(e.data.error || 'Could not read the table');
+      err.status = e.data.status || 0;
+      pending.reject(err);
+    }
+  };
+  worker.onerror = () => {
+    for (const pending of state.tablePending.values()) {
+      const err = new Error('The table worker stopped unexpectedly');
+      err.fallback = true;
+      pending.reject(err);
+    }
+    state.tablePending.clear();
+    try { worker.terminate(); } catch {}
+    state.tableWorker = null;
+  };
+  state.tableWorker = worker;
+  return worker;
+}
+
+async function loadTablebaseWorker(idx, url) {
+  const worker = tableWorker();
+  if (!worker) return null;
+  const id = ++state.tableSeq;
+  taskStart();
+  try {
+    return await new Promise((resolve, reject) => {
+      state.tablePending.set(id, { resolve, reject });
+      worker.postMessage({
+        id,
+        url,
+        expectedIdx: idx,
+        articles: state.manifest?.articles,
+      });
+    });
+  } finally {
+    state.tablePending.delete(id);
+    taskEnd();
+  }
+}
+
 async function loadTablebase(idx) {
   if (state.tb.has(idx)) {
     const v = state.tb.get(idx);
@@ -464,13 +554,43 @@ async function loadTablebase(idx) {
     state.tb.set(idx, v);
     return v;
   }
-  const path = state.ondemandIdx.has(idx)
-    ? `${DATASET_BASE}/ondemand/${idx}.wtd`
-    : `${DATASET_BASE}/endings/${hex2(idx)}/${idx}.wtd`;
-  const buf = await fetchBytes(path);
-  const tb = parseWtd(buf, idx);
-  lru(state.tb, idx, tb, 4);
-  return tb;
+  if (state.tbPending.has(idx)) return state.tbPending.get(idx);
+  const p = (async () => {
+    const path = state.ondemandIdx.has(idx)
+      ? `${DATASET_BASE}/ondemand/${idx}.wtd`
+      : `${DATASET_BASE}/endings/${hex2(idx)}/${idx}.wtd`;
+    let data = null;
+    try {
+      data = await loadTablebaseWorker(idx, path);
+    } catch (e) {
+      // A broken or blocked worker must not break the probe.  Network errors
+      // and bad tables are real failures and still propagate.
+      if (!e.fallback) throw e;
+    }
+    let tb;
+    if (data) {
+      tb = {
+        dist: data.dist,
+        counts: data.counts,
+        max: data.max,
+        pageid: data.pageid,
+        bytes: data.bytes,
+        usize: data.usize,
+        mean: data.mean,
+      };
+    } else {
+      const buf = await fetchBytes(path);
+      tb = parseWtd(buf, idx);
+    }
+    lru(state.tb, idx, tb, 4);
+    return tb;
+  })();
+  state.tbPending.set(idx, p);
+  try {
+    return await p;
+  } finally {
+    state.tbPending.delete(idx);
+  }
 }
 
 const WDX_HEADER_SIZE = 44;
@@ -568,25 +688,34 @@ async function getForwardChunk(c) {
     state.forward.set(c, v);
     return v;
   }
-  const raw = await fetchBytes(`${SITE_BASE}/forward/${pad(c, 4)}.gz`);
-  const buf = await gunzip(raw);
-  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  const start = dv.getUint32(0, true);
-  const count = dv.getUint32(4, true);
-  const offs = new Uint32Array(count + 1);
-  for (let i = 0; i <= count; i++) offs[i] = dv.getUint32(8 + i * 4, true);
-  const edgeBase = 8 + (count + 1) * 4;
-  const nEdges = (buf.byteLength - edgeBase) >> 2;
-  let deltas;
-  if ((buf.byteOffset + edgeBase) % 4 === 0) {
-    deltas = new Uint32Array(buf.buffer, buf.byteOffset + edgeBase, nEdges);
-  } else {
-    deltas = new Uint32Array(nEdges);
-    for (let i = 0; i < nEdges; i++) deltas[i] = dv.getUint32(edgeBase + i * 4, true);
+  if (state.forwardPending.has(c)) return state.forwardPending.get(c);
+  const p = (async () => {
+    const raw = await fetchBytes(`${SITE_BASE}/forward/${pad(c, 4)}.gz`);
+    const buf = await gunzip(raw);
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const start = dv.getUint32(0, true);
+    const count = dv.getUint32(4, true);
+    const offs = new Uint32Array(count + 1);
+    for (let i = 0; i <= count; i++) offs[i] = dv.getUint32(8 + i * 4, true);
+    const edgeBase = 8 + (count + 1) * 4;
+    const nEdges = (buf.byteLength - edgeBase) >> 2;
+    let deltas;
+    if ((buf.byteOffset + edgeBase) % 4 === 0) {
+      deltas = new Uint32Array(buf.buffer, buf.byteOffset + edgeBase, nEdges);
+    } else {
+      deltas = new Uint32Array(nEdges);
+      for (let i = 0; i < nEdges; i++) deltas[i] = dv.getUint32(edgeBase + i * 4, true);
+    }
+    const chunk = { start, count, offs, deltas };
+    lru(state.forward, c, chunk, 12);
+    return chunk;
+  })();
+  state.forwardPending.set(c, p);
+  try {
+    return await p;
+  } finally {
+    state.forwardPending.delete(c);
   }
-  const chunk = { start, count, offs, deltas };
-  lru(state.forward, c, chunk, 12);
-  return chunk;
 }
 
 async function outLinks(u) {
@@ -704,6 +833,14 @@ async function resolveStart(raw) {
   if (!title) throw new Error('Enter a start article.');
   const direct = findEnding(title);
   if (direct) return { idx: direct.i, title: direct.t, pageid: direct.p };
+  // Most starts are already in the local title index.  Resolving there avoids
+  // a Wikipedia API round trip and a page-id bucket fetch.
+  try {
+    const local = await localTitleLookup(title);
+    if (local) return local;
+  } catch {
+    // Fall through to the API if the local shard is unavailable.
+  }
   try {
     const j = await fetchJSON(wikiApi({ action: 'query', titles: title, redirects: '1', formatversion: '2' }));
     const page = j.query?.pages?.[0];
@@ -845,7 +982,7 @@ function makeCombo({ input, menu, hint, getItems, onSelect, empty = 'No matches.
 }
 
 function endingSub(e) {
-  const direct = fmt(e.c?.[1] || 0);
+  const direct = fmt(e.l1 ?? e.c?.[1] ?? 0);
   return `${direct} direct links · ${e.od ? 'computed on demand' : 'max ' + e.d}`;
 }
 
@@ -857,7 +994,7 @@ async function endingItems(q, { live = true } = {}) {
   }
   const starts = [], contains = [];
   for (const e of pool) {
-    const t = e.t.toLowerCase();
+    const t = e.tl || e.t.toLowerCase();
     if (t.startsWith(query)) starts.push(e);
     else if (t.includes(query)) contains.push(e);
   }
@@ -912,7 +1049,7 @@ function setupCombos() {
       el.endHint.textContent = item.request
         ? 'not precomputed · submit to request a table'
         : item.row
-        ? (item.row.od ? `computed on demand · max ${item.row.d} clicks` : `max ${item.row.d} clicks · ${fmt(item.row.c[1])} direct links`)
+        ? (item.row.od ? `computed on demand · max ${item.row.d} clicks` : `max ${item.row.d} clicks · ${fmt(item.row.l1 ?? item.row.c?.[1] ?? 0)} direct links`)
         : '';
     },
   });
@@ -1158,6 +1295,25 @@ function showOndemandWaiting(title, requestId, issueUrl) {
   });
 }
 
+function linkRowsHtml(links, d) {
+  if (d === 0 || d === UNREACHABLE) {
+    return `<div class="links-empty">${d === 0 ? 'This is the ending; there is nothing left to click.' : 'No reachable out-links to rank.'}</div>`;
+  }
+  if (!links.length) return '<div class="links-empty">No out-links with a known distance.</div>';
+  return links
+    .map((l) => {
+      const delta = l.delta === -1 ? '−1' : l.delta > 0 ? `+${l.delta}` : '0';
+      const dcls = l.delta === -1 ? 'good' : l.delta === 0 ? 'mid' : '';
+      return `<div class="link-row" role="button" tabindex="0" data-start="${esc(l.title)}">
+        <span class="link-dist ${dcls}">${l.d}</span>
+        <span class="link-title">${esc(l.title)}</span>
+        <span class="link-delta ${l.delta === -1 ? 'minus' : ''}">${delta}</span>
+        <a class="link-open" href="${wikiUrl(l.title)}" target="_blank" rel="noopener" title="Open on Wikipedia" aria-label="Open ${esc(l.title)} on Wikipedia"><svg><use href="#i-external"/></svg></a>
+      </div>`;
+    })
+    .join('');
+}
+
 function resultHtml(res) {
   const { start, end, tb, d, path, titles, links } = res;
   const num = d === UNREACHABLE ? '∞' : String(d);
@@ -1190,23 +1346,9 @@ function resultHtml(res) {
               .join('')}
           </div>
         </div>`;
-  const linkRows =
-    d === 0 || d === UNREACHABLE
-      ? `<div class="links-empty">${d === 0 ? 'This is the ending; there is nothing left to click.' : 'No reachable out-links to rank.'}</div>`
-      : links.length
-      ? links
-          .map((l) => {
-            const delta = l.delta === -1 ? '−1' : l.delta > 0 ? `+${l.delta}` : '0';
-            const dcls = l.delta === -1 ? 'good' : l.delta === 0 ? 'mid' : '';
-            return `<div class="link-row" role="button" tabindex="0" data-start="${esc(l.title)}">
-              <span class="link-dist ${dcls}">${l.d}</span>
-              <span class="link-title">${esc(l.title)}</span>
-              <span class="link-delta ${l.delta === -1 ? 'minus' : ''}">${delta}</span>
-              <a class="link-open" href="${wikiUrl(l.title)}" target="_blank" rel="noopener" title="Open on Wikipedia" aria-label="Open ${esc(l.title)} on Wikipedia"><svg><use href="#i-external"/></svg></a>
-            </div>`;
-          })
-          .join('')
-      : '<div class="links-empty">No out-links with a known distance.</div>';
+  const linkRows = res.linksPending
+    ? `<div class="links-empty links-loading"><div class="spinner"></div> Ranking the next clicks…</div>`
+    : linkRowsHtml(links, d);
 
   return `<div class="result-card">
     <div class="result-hero">
@@ -1238,7 +1380,7 @@ function resultHtml(res) {
       <div class="panel">
         <div class="panel-head">
           <div><h3>Best clicks from ${esc(start.title)}</h3><p>Out-links ranked by their distance to ${esc(end.t)}. <span class="badge good" style="margin-left:4px">−1 is a shortest move</span></p></div>
-          <span class="mono">${links.length} shown</span>
+          <span class="mono" id="links-count">${res.linksPending ? '…' : `${links.length} shown`}</span>
         </div>
         <div class="links-list">${linkRows}</div>
       </div>
@@ -1290,6 +1432,20 @@ async function showResultComparison(res) {
   }
 }
 
+function bindLinkRows(res) {
+  const { end } = res;
+  $$('#result .link-row[data-start]').forEach((row) => {
+    const go = async () => {
+      const title = row.dataset.start;
+      if (!title) return;
+      setInput(el.start, title);
+      await runProbe({ start: title, end: end.t, seed: Math.floor(Math.random() * 1e9) });
+    };
+    row.addEventListener('click', (e) => { if (!e.target.closest('a')) go(); });
+    row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+  });
+}
+
 function bindResult(res) {
   const { start, end, d, path, titles } = res;
   $$('#result [data-action]').forEach((btn) => {
@@ -1315,16 +1471,7 @@ function bindResult(res) {
       }
     });
   });
-  $$('#result .link-row[data-start]').forEach((row) => {
-    const go = async () => {
-      const title = row.dataset.start;
-      if (!title) return;
-      setInput(el.start, title);
-      await runProbe({ start: title, end: end.t, seed: Math.floor(Math.random() * 1e9) });
-    };
-    row.addEventListener('click', (e) => { if (!e.target.closest('a')) go(); });
-    row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
-  });
+  bindLinkRows(res);
   if (!end.od) bindChart(el.result, end.t);
 }
 
@@ -1356,29 +1503,53 @@ async function runProbe({ start, end, seed = 1, updateHash = true }) {
     const s = await resolveStart(start);
     if (seq !== state.probeSeq) return;
     showLoading(`Loading the ${endRow.t} table…`);
+    // The start's out-links and title do not depend on the ending table, so
+    // warm them while the (large) table downloads.  Path reconstruction then
+    // does not pay another round trip for the first hop.
+    Promise.allSettled([outLinks(s.idx), getTitles([s.idx])]);
     const tb = await loadTablebase(endRow.i);
     if (seq !== state.probeSeq) return;
     const d = tb.dist[s.idx];
-    let path = [], titles = [], links = [];
+    let path = [], titles = [];
     if (d !== UNREACHABLE) {
       showLoading('Reconstructing the shortest path…');
       path = await buildPath(s.idx, tb.dist, seed);
       if (seq !== state.probeSeq) return;
       titles = await getTitles(path);
-      if (d > 0) {
-        showLoading('Ranking the next clicks…');
-        links = await nextLinks(s.idx, tb.dist, 9);
-      }
     }
     if (seq !== state.probeSeq) return;
-    const res = { start: s, end: endRow, tb, d, path, titles, links, seed };
+    const res = {
+      start: s, end: endRow, tb, d, path, titles, links: [], seed,
+      linksPending: d > 0 && d !== UNREACHABLE,
+    };
     state.current = res;
     el.result.innerHTML = resultHtml(res);
     bindResult(res);
+    if (res.linksPending) {
+      nextLinks(s.idx, tb.dist, 9).then((links) => {
+        if (seq !== state.probeSeq || state.current !== res) return;
+        res.links = links;
+        res.linksPending = false;
+        const list = $('#result .links-list');
+        const count = $('#links-count');
+        if (list) {
+          list.innerHTML = linkRowsHtml(links, d);
+          bindLinkRows(res);
+        }
+        if (count) count.textContent = `${links.length} shown`;
+      }).catch((e) => {
+        if (seq !== state.probeSeq || state.current !== res) return;
+        res.linksPending = false;
+        const list = $('#result .links-list');
+        if (list) list.innerHTML = `<div class="links-empty">Could not rank the next clicks: ${esc(e.message || String(e))}</div>`;
+        const count = $('#links-count');
+        if (count) count.textContent = '—';
+      });
+    }
     el.startHint.textContent = `node ${fmt(s.idx)}${s.pageid ? ' · page ' + s.pageid : ''}`;
     el.endHint.textContent = endRow.od
       ? `computed on demand · max ${endRow.d} clicks`
-      : `max ${endRow.d} clicks · ${fmt(endRow.c[1])} direct links`;
+      : `max ${endRow.d} clicks · ${fmt(endRow.l1 ?? endRow.c?.[1] ?? 0)} direct links`;
     if (updateHash) {
       navigate('probe', { start: s.title, end: endRow.t, seed }, true);
     }
@@ -1822,17 +1993,18 @@ function bindCompareRows() {
 function filteredEndings() {
   const q = state.endingsView.q.trim().toLowerCase();
   let rows = state.endings;
-  if (q) rows = rows.filter((r) => r.t.toLowerCase().includes(q));
+  if (q) rows = rows.filter((r) => (r.tl || r.t.toLowerCase()).includes(q));
   const sort = state.endingsView.sort;
   rows = rows.slice();
   const deltaOf = (e) => state.compareMap.get(e.i)?.md ?? 0;
-  if (sort === 'max-desc') rows.sort((a, b) => b.d - a.d || a.t.localeCompare(b.t, 'en'));
-  else if (sort === 'layer1-desc') rows.sort((a, b) => b.c[1] - a.c[1] || a.t.localeCompare(b.t, 'en'));
-  else if (sort === 'mean-desc') rows.sort((a, b) => b.m - a.m || a.t.localeCompare(b.t, 'en'));
-  else if (sort === 'size-desc') rows.sort((a, b) => b.b - a.b || a.t.localeCompare(b.t, 'en'));
-  else if (sort === 'delta-asc') rows.sort((a, b) => deltaOf(a) - deltaOf(b) || a.t.localeCompare(b.t, 'en'));
-  else if (sort === 'delta-desc') rows.sort((a, b) => deltaOf(b) - deltaOf(a) || a.t.localeCompare(b.t, 'en'));
-  else rows.sort((a, b) => a.t.localeCompare(b.t, 'en'));
+  const byTitle = (a, b) => collator.compare(a.t, b.t);
+  if (sort === 'max-desc') rows.sort((a, b) => b.d - a.d || byTitle(a, b));
+  else if (sort === 'layer1-desc') rows.sort((a, b) => b.l1 - a.l1 || byTitle(a, b));
+  else if (sort === 'mean-desc') rows.sort((a, b) => b.m - a.m || byTitle(a, b));
+  else if (sort === 'size-desc') rows.sort((a, b) => b.b - a.b || byTitle(a, b));
+  else if (sort === 'delta-asc') rows.sort((a, b) => deltaOf(a) - deltaOf(b) || byTitle(a, b));
+  else if (sort === 'delta-desc') rows.sort((a, b) => deltaOf(b) - deltaOf(a) || byTitle(a, b));
+  else rows.sort(byTitle);
   return rows;
 }
 
@@ -1864,7 +2036,7 @@ function renderEndings() {
       <td class="num">${fmt(page * PAGE_SIZE + i + 1)}</td>
       <td><span class="end-title">${esc(e.t)}<small>node ${e.i} · page ${e.p}</small></span></td>
       <td class="num"><span class="dist-badge ${distClass(e.d)}">${e.d}</span></td>
-      <td class="num">${fmt(e.c[1])}</td>
+      <td class="num">${fmt(e.l1)}</td>
       <td class="num">${e.m.toFixed(2)}</td>
       <td class="num delta-col">${deltaCell}</td>
       <td class="num">${bytes(e.b)}</td>
@@ -2047,7 +2219,7 @@ function renderStaticStats() {
   el.endingsHeadStats.innerHTML = statCards([
     [fmt(m.endings), 'endings'],
     [m.mean_distance.toFixed(2), 'mean clicks'],
-    [compact(Math.max(...state.endings.map((e) => e.c[1]))), 'largest layer 1'],
+    [compact(Math.max(...state.endings.map((e) => e.l1))), 'largest layer 1'],
     [bytes(m.endings_bytes), 'total data'],
   ]);
   el.aboutHeadStats.innerHTML = statCards([
@@ -2115,8 +2287,12 @@ async function onRoute() {
       }
     }
   } else if (view === 'endings') {
-    await getCompareData();
     renderEndings();
+    if (!state.compare) {
+      getCompareData().then((data) => {
+        if (data && state.routes.view === 'endings') renderEndings();
+      });
+    }
   } else if (view === 'layers') {
     const e = params.get('end') || el.layersEnd.value.trim();
     const layer = Number(params.get('layer') || 1);
@@ -2151,6 +2327,7 @@ function setupTheme() {
 }
 
 function setupEvents() {
+  let endingsSearchTimer = 0;
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-random-pair]');
     if (btn && !btn.disabled) randomPair(btn.dataset.randomPair);
@@ -2175,7 +2352,8 @@ function setupEvents() {
   el.endingsSearch.addEventListener('input', () => {
     state.endingsView.q = el.endingsSearch.value;
     state.endingsView.page = 0;
-    renderEndings();
+    clearTimeout(endingsSearchTimer);
+    endingsSearchTimer = setTimeout(renderEndings, 90);
   });
   el.endingsSort.addEventListener('change', () => {
     state.endingsView.sort = el.endingsSort.value;
@@ -2231,12 +2409,19 @@ async function init() {
     showError('Could not load the tablebase index', `The data host did not respond. ${e.message || e}`);
     return;
   }
-  await loadOndemand();
-  setupCombos();
-  await getCompareData();
+  // Render the shell as soon as the core index is here.  The on-demand index
+  // and the cross-snapshot diff are optional for the first screen, so they
+  // must not hold it up on a phone connection.
   renderStaticStats();
   renderExamples();
-  renderEndings();
+  setupCombos();
+  window.__wsReady = true;
+  // A shared link may point at an ending that only exists on demand.  Wait
+  // for that small index in that case; otherwise warm it in the background.
+  const route = parseHash();
+  const endParam = route.view === 'probe' ? route.params.get('end') : null;
+  if (endParam && !findEnding(endParam)) await loadOndemand();
+  else loadOndemand();
   await onRoute();
 }
 

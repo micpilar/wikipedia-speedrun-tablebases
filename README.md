@@ -45,8 +45,9 @@ For any article `A` and precomputed ending `E`:
 - Verify the tablebase's BFS optimality conditions.
 
 The browser probe does all of this client-side. It fetches one ~1.2 MB table,
-decompresses it with zstd, reconstructs the path from the forward graph, and renders
-the full distance histogram.
+decompresses it with zstd in a Web Worker, reconstructs the path from the forward
+graph, and renders the full distance histogram. The main thread stays responsive
+while the table is decoded.
 
 ## Snapshot
 
@@ -202,10 +203,12 @@ python3 scripts/tablebase.py --end Wheat --export layers/wheat
 The site in [`web/`](web/) (published to [`docs/`](docs/) for GitHub Pages) is a
 static, dependency-free browser application:
 
-- resolves the start title through the Wikipedia API, then maps its page id to a
-  title-sorted node id using 256 page-id buckets;
-- fetches and decompresses the ending's `.wtd` with `fzstd`;
-- reconstructs a shortest path from 4,096 delta-coded forward-link chunks;
+- resolves most start titles from the local title index, falling back to the
+  Wikipedia API and 1,024 title-sorted page-id buckets for redirects or new pages;
+- fetches and decompresses the ending's `.wtd` with `fzstd` in a Web Worker;
+- reconstructs a shortest path from 8,192 delta-coded forward-link chunks;
+- downloads 1,024 title chunks and 1,024 page-id buckets, so a probe fetches tens
+  of kilobytes instead of hundreds;
 - browses any distance layer and renders the histogram;
 - generates random starts from the articles that were actually analyzed;
 - launches random ending-to-ending or article-to-article runs from the probe page;
@@ -216,6 +219,37 @@ static, dependency-free browser application:
 
 There is no probe backend. All distance and path queries happen on the client. The
 data shards are served from the Hugging Face dataset with CORS enabled.
+
+### Mobile performance
+
+Measured with Playwright Chromium emulating an iPhone 13 on Fast 3G
+(1.6 Mbps down, 150 ms latency) with 4× CPU throttling:
+
+| Step | Before | After |
+|---|---:|---:|
+| Shell ready (`window.__wsReady`) | ~5.0 s | **3.1–3.6 s** |
+| `Bicerin` → `United States` probe | ~30.5 s | **~14.9 s** |
+| Longest main-thread task during the probe | ~1.4 s | **< 0.4 s** |
+
+The first screen now renders from the compact 279 KB ending index before the
+optional on-demand index or comparison data load. Probe tables are decoded in a
+Web Worker, so the former 1.4 s zstd freeze is gone. Smaller title and forward
+shards cut the rest of the probe payload; the 1.2 MB distance table is now the
+dominant download. The ending index is 279 KB instead of 494 KB because full
+256-way layer counts stay in the `.wtd` headers and the browser keeps only the
+fields it renders.
+
+To reproduce locally:
+
+```sh
+python3 -m http.server 8000
+# open http://localhost:8000/web/?data=http%3A%2F%2Flocalhost%3A8000%2Fsite_data
+```
+
+Use the browser's device emulation (iPhone 13, Fast 3G, 4× CPU), then read
+`performance.now()` when `window.__wsReady` becomes true and open a shared probe
+URL such as `#/probe?start=Bicerin&end=United%20States`. Long tasks can be
+recorded with a `PerformanceObserver` for `longtask`.
 
 ### On-demand endings
 

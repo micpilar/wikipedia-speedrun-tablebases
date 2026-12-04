@@ -17,6 +17,31 @@
 <meta name="twitter:image" content="https://micpilar.github.io/wikipedia-speedrun-tablebases/og.png">
 <link rel="canonical" href="https://micpilar.github.io/wikipedia-speedrun-tablebases/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script>
+  // Start the core ending index before app.js finishes downloading.  This is
+  // the one large file the first screen needs, so overlap it with the JS/CSS.
+  (() => {
+    const q = new URLSearchParams(location.search);
+    const local = location.protocol === 'file:' || ['localhost', '127.0.0.1', ''].includes(location.hostname);
+    const base = q.get('data') || (local
+      ? new URL('../site_data/', location.href).href
+      : 'https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases/resolve/main/site');
+    if (local && !q.get('data')) return;
+    if (!local) {
+      const pc = document.createElement('link');
+      pc.rel = 'preconnect';
+      pc.href = 'https://huggingface.co';
+      pc.crossOrigin = 'anonymous';
+      document.head.appendChild(pc);
+    }
+    const link = document.createElement('link');
+    link.rel = 'preload';
+    link.as = 'fetch';
+    link.crossOrigin = 'anonymous';
+    link.href = base.replace(/\/+$/, '') + '/endings.json.gz';
+    document.head.appendChild(link);
+  })();
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -412,7 +437,7 @@ scripts/generate.sh endings/vital4.txt
   </div>
 </footer>
 
-<script src="vendor/fzstd.js"></script>
-<script src="app.js"></script>
+<script defer src="vendor/fzstd.js"></script>
+<script defer src="app.js"></script>
 </body>
 </html>

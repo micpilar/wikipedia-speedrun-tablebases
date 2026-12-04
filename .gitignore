@@ -20,3 +20,9 @@ __pycache__/
 /diffs/
 /archive/
 /ondemand/
+
+# In-progress snapshot rebuilds (promoted into graph/, endings/, index/)
+/graph-*/
+/endings-*/
+/index-*/
+/diffs-*/
