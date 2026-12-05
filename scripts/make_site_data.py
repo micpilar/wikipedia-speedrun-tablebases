@@ -376,6 +376,11 @@ def forward_raw(fwd: Forward, c: int, chunk: int) -> bytes:
     start = c * chunk
     end = min(fwd.n, start + chunk)
     count = end - start
+    if count <= 0:
+        # The final shard can start past the last node when the chunk size
+        # rounds up.  Keep a valid empty shard so every advertised index has
+        # a file; the browser never requests it.
+        return struct.pack("<II", start, 0) + struct.pack("<I", 0)
     a = int(fwd.off[start])
     b = int(fwd.off[end])
     seg = fwd.edges[a:b].astype(np.uint32, copy=True)
@@ -384,6 +389,10 @@ def forward_raw(fwd: Forward, c: int, chunk: int) -> bytes:
         delta[0] = seg[0]
         delta[1:] = seg[1:] - seg[:-1]
         starts = fwd.off[start + 1 : end].astype(np.int64) - a
+        # A chunk can end with articles that have no out-links.  Their start
+        # offset equals the end of the chunk, which is not a valid index into
+        # seg; they need no first-edge marker.
+        starts = starts[starts < len(seg)]
         if len(starts):
             delta[starts] = seg[starts]
     else:
@@ -466,6 +475,21 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default="site_data")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--skip-existing", action="store_true")
+    ap.add_argument(
+        "--data-path",
+        default="site",
+        help="dataset subdirectory advertised as data_base (default: site)",
+    )
+    ap.add_argument(
+        "--endings-path",
+        default="endings",
+        help="dataset subdirectory advertised as endings_base (default: endings)",
+    )
+    ap.add_argument(
+        "--diffs-path",
+        default="diffs",
+        help="dataset subdirectory advertised as diffs_base (default: diffs)",
+    )
     ap.add_argument(
         "--only",
         default="endings,titles,pageids,forward,unreachable,compare",
@@ -562,9 +586,9 @@ def main(argv=None) -> int:
             "forward_chunks": N_FORWARD_CHUNKS,
         },
         "dataset_base": DATASET_BASE,
-        "data_base": DATASET_BASE + "/site",
-        "endings_base": DATASET_BASE + "/endings",
-        "diffs_base": DATASET_BASE + "/diffs",
+        "data_base": DATASET_BASE + "/" + args.data_path.strip("/"),
+        "endings_base": DATASET_BASE + "/" + args.endings_path.strip("/"),
+        "diffs_base": DATASET_BASE + "/" + args.diffs_path.strip("/"),
         "graph_meta": gm,
     }
     if "compare" in only:

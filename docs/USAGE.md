@@ -4,7 +4,7 @@ All commands run from the repository root and assume the graph and Level 3
 tables have been generated:
 
 ```sh
-WIKI_DATE=20261101 scripts/download.sh
+WIKI_DATE=20261201 scripts/download.sh
 scripts/build_graph.sh
 scripts/generate.sh endings/vital3.txt
 ```
@@ -161,13 +161,13 @@ Wheat
 Bread
 Sourdough
 EOF
-./wtb gen --graph graph --endings my_endings.txt --out endings --threads 8 --date 20261101
+./wtb gen --graph graph --endings my_endings.txt --out endings --threads 8 --date 20261201
 ./wtb probe --end "Sourdough" --counts
 ```
 
 `wtb gen` resolves redirects, skips duplicates and unknown titles, and writes
 each table atomically.  Existing tables are skipped, so the command is
-resumable.  A single BFS on this machine takes roughly 5–20 seconds.
+resumable.  A single BFS on this machine takes roughly 4–10 seconds.
 
 The hosted site can run this for you.  Type an article with no precomputed table
 into the ending box and request it.  Anyone with a GitHub account can submit the

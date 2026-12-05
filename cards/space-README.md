@@ -6,7 +6,7 @@ colorTo: yellow
 sdk: static
 pinned: false
 license: mit
-short_description: Exact click distances across 7.26M Wikipedia articles
+short_description: Exact click distances across 7.27M Wikipedia articles
 ---
 
 # WikiSpeed Tablebases — live probe
@@ -14,18 +14,18 @@ short_description: Exact click distances across 7.26M Wikipedia articles
 **How many clicks is it from any Wikipedia article to one of 10,029 endings?**
 
 This static site answers that exactly, using precomputed reverse-BFS distance tables
-built from the **2026-11-01** English Wikipedia dump. It fetches one ~1.2 MB table
+built from the **2026-12-01** English Wikipedia dump. It fetches one ~1.2 MB table
 from a Hugging Face dataset and does all decompression, path reconstruction and
 layer browsing in your browser. There is no query server.
 
-- **10,029** endings · **7,260,698** articles · **715,660,733** links
-- Mean distance **3.0531** clicks; maximum observed **6**
-- 12.46 GB of compressed `uint8` distance tables
+- **10,029** endings · **7,272,843** articles · **717,825,622** links
+- Mean distance **3.053** clicks; maximum observed **6**
+- 12.47 GB of compressed `uint8` distance tables
 - Paths are exact shortest paths, not heuristics
 - A **Compare** view shows distance jumps against the previous dump
 - A **Random** view samples only articles the pipeline actually analyzed
 - **On-demand endings:** request any other English Wikipedia article and the
-  GitHub Actions workflow computes and publishes its table
+  local worker (or the GitHub Actions fallback) computes and publishes its table
 
 ## Links
 
@@ -44,17 +44,18 @@ one to reconstruct a shortest path.
 
 Only namespace-0 articles are nodes; redirects are resolved to their final article;
 template, navbox and citation links are included because `pagelinks` includes them.
-The graph is a snapshot, so pages edited after 2026-11-01 can differ from the live site.
+The graph is a snapshot, so pages edited after 2026-12-01 can differ from the live site.
 
-If an ending has no precomputed table, the ending box offers to request it. A
-maintainer opens the pre-filled issue; the workflow runs the same reverse BFS,
-uploads the `.wtd` under `ondemand/` and merges it into `ondemand/index.json`.
+If an ending has no precomputed table, the ending box offers to request it.
+Anyone with a GitHub account can submit the pre-filled issue; the local worker
+or Actions fallback runs the same reverse BFS, uploads the `.wtd` under
+`ondemand/` and merges it into `ondemand/index.json`.
 The browser polls that index and then loads the new table like any other ending.
 
 The Compare view matches articles by stable Wikipedia page id (not title-sorted node id)
 and fetches one compact `.wdx` diff per ending, so it can show the previous distance
 without shipping a second copy of the old tables. The Random view excludes the shared
-2,181-article unreachable core, so every generated start has a finite distance to every
+2,191-article unreachable core, so every generated start has a finite distance to every
 precomputed ending.
 
 ## License and attribution

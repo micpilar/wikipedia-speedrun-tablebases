@@ -1191,7 +1191,7 @@ function showOndemandRequest(rawTitle, { startTitle = '', reroll = null } = {}) 
     <div class="ondemand-main">
       <div class="section-label"><span>Not precomputed yet</span><span class="aside">on-demand table</span></div>
       <h2>“${esc(title)}” has no table yet.</h2>
-      <p>The site ships exact tables for ${fmt(state.manifest?.endings || 10029)} endings. You can request this one: the worker runs the same reverse BFS over the ${fmt(state.manifest?.articles || 7260698)}-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
+      <p>The site ships exact tables for ${fmt(state.manifest?.endings || 10029)} endings. You can request this one: the worker runs the same reverse BFS over the ${fmt(state.manifest?.articles || 7272843)}-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
       ${pairLine}
       <div class="ondemand-actions">
         <button class="primary-btn" id="od-request" type="button"><svg><use href="#i-target"/></svg> Request computation</button>

@@ -5,7 +5,7 @@
 The English Wikipedia link graph is extremely well connected, and the default
 endings are deliberately broad "vital" articles.  A typical article links to a
 handful of broad topics (countries, years, sciences, taxonomy, etc.), and those
-topics link onward to the ending.  In the 2026-11-01 snapshot the largest distance observed across all 10,029
+topics link onward to the ending.  In the 2026-12-01 snapshot the largest distance observed across all 10,029
 endings is **6**; most endings top out at 5.
 
 This is a property of the graph, not a bug.  You can confirm a path yourself
@@ -90,7 +90,7 @@ and every 10 minutes while a backlog exists.
 
 ```sh
 echo "Sourdough" > my_endings.txt
-./wtb gen --graph graph --endings my_endings.txt --out endings --threads 8 --date 20261101
+./wtb gen --graph graph --endings my_endings.txt --out endings --threads 8 --date 20261201
 ./wtb probe --end "Sourdough" --counts
 ```
 
@@ -99,7 +99,7 @@ skipped, so the command can be interrupted and resumed.
 
 ### Why do live-API checks sometimes disagree?
 
-The dump is a snapshot (2026-11-01).  Articles edited after that date can have
+The dump is a snapshot (2026-12-01).  Articles edited after that date can have
 gained or lost links.  `scripts/validate.py` queries the last revision
 timestamp and skips pages edited after the snapshot; for unedited pages the
 graph matched the API exactly in our checks (e.g. `Gastroenteritis`, 449/449
@@ -134,16 +134,16 @@ tables.  See [`FORMAT.md`](FORMAT.md) for the encoding.
 ### Are random articles always analyzed?
 
 Yes.  The generator samples only namespace-0 non-redirect articles present in the
-graph, and by default excludes the shared 2,181-article unreachable core.  A
+graph, and by default excludes the shared 2,191-article unreachable core.  A
 generated start therefore has a finite distance to every precomputed ending.  The
 website uses the same exclusion list (`site_data/unreachable.json.gz`).
 
 ### Why is generation memory-bandwidth bound?
 
-Each BFS reads the reverse adjacency of every reachable node, about 715M edges
-(2.9 GB) for this graph.  Eight workers scanning simultaneously saturate the
+Each BFS reads the reverse adjacency of every reachable node, about 718M edges
+(2.9 GB) for this graph.  Six workers scanning simultaneously saturate the
 laptop's memory subsystem, so adding more threads does not help much.  The final Level 4 pass wrote
-9,026 new tables in 2 h 35 min, about 0.97 new endings/s on this machine.
+9,026 new tables in 3 h 0 min, about 0.83 new endings/s on this machine.
 
 ### Can I query the data without the C++ tools?
 

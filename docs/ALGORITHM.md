@@ -8,7 +8,7 @@ Let `G = (V, E)` be the directed article graph:
 - `(u, v) in E` if article `u` contains at least one internal link that lands
   on article `v` after redirect resolution.
 
-`|V|` is about 7 million for the 2026-11-01 English Wikipedia dump.  `|E|` is
+`|V|` is about 7 million for the 2026-12-01 English Wikipedia dump.  `|E|` is
 on the order of several hundred million after de-duplication.
 
 ## Tablebase for one ending
@@ -53,9 +53,9 @@ runs one BFS per worker thread and writes each result atomically, so it scales
 across cores and can be resumed.
 
 Generation only follows reverse edges, so `wtb gen` opens `reverse.bin` and the
-title/page-id indexes but not `forward.bin`.  On the 2026-11-01 graph a single
-`Sourdough` BFS took **3.9 s** with the reverse-only mapping, versus **7.5 s**
-when `forward.bin` was also mapped.  This also halves the graph payload used by
+title/page-id indexes but not `forward.bin`.  In the reverse-only benchmark a
+single `Sourdough` BFS took **3.9 s**, versus **7.5 s** when `forward.bin` was
+also mapped.  This also halves the graph payload used by
 the on-demand Actions cache (3.5 GB instead of 6.2 GB).
 
 ## Why not all endings?
@@ -74,7 +74,7 @@ ending.  A single new ending costs one BFS, typically seconds on this graph.
 The two algorithms answer different questions.
 
 A reverse BFS from one ending visits every node and every reverse edge and
-fills `dist_e(v)` for **all** 7.26M possible starts at once.  That is the right
+fills `dist_e(v)` for **all** 7.27M possible starts at once.  That is the right
 trade-off for a tablebase: one pass produces one ~1.2 MB table, and that table
 then answers every query for that ending without another graph search.
 
@@ -83,7 +83,7 @@ stops when the frontiers meet.  It is the better choice for a **single** pair,
 because it never touches most of the graph.  Of 200 random pairs from the
 2026-11-01 graph, 193 had a path; among those the two frontiers met after a
 median of 7,031 discovered nodes (90th percentile 18,784, maximum 95,784),
-versus 7,258,517 nodes visited by a full reverse BFS.  The observed shortest
+versus the full 7.27M-node reverse BFS.  The observed shortest
 distances were 2–6 clicks.  `wtb path` exposes this mode:
 
 ```sh

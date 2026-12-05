@@ -9,7 +9,7 @@ tags:
 - shortest-path
 - graph
 - knowledge-graph
-pretty_name: Wikipedia Speedrun Tablebases (2026-11-01)
+pretty_name: Wikipedia Speedrun Tablebases (2026-12-01)
 ---
 
 # Wikipedia Speedrun Tablebases
@@ -18,20 +18,20 @@ pretty_name: Wikipedia Speedrun Tablebases (2026-11-01)
 
 This dataset contains the complete reverse-BFS distance map for each ending in the
 curated Level 3 + Level 4 [vital-article](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles)
-sets, built from the **2026-11-01** English Wikipedia SQL dumps.  For every article
+sets, built from the **2026-12-01** English Wikipedia SQL dumps.  For every article
 and every ending it stores the minimum number of internal links that must be clicked
 to reach that ending — one byte per article, not a heuristic.
 
-- **7,260,698** article nodes
-- **715,660,733** unique directed links
+- **7,272,843** article nodes
+- **717,825,622** unique directed links
 - **10,029** precomputed endings
-- **12.46 GB** compressed tables (72.82 GB of `uint8` distances in memory)
-- Mean distance **3.0531** clicks; observed maximum **6**
-- **7,258,517** articles can reach every ending; **2,181** cannot
+- **12.47 GB** compressed tables (72.94 GB of `uint8` distances in memory)
+- Mean distance **3.053** clicks; observed maximum **6**
+- **7,270,652** articles can reach every ending; **2,191** cannot
 
 | | |
 |---|---|
-| Snapshot | English Wikipedia, 2026-11-01 |
+| Snapshot | English Wikipedia, 2026-12-01 |
 | Source dumps | `page`, `redirect`, `linktarget`, `pagelinks` (MD5-verified) |
 | Code | [github.com/micpilar/wikipedia-speedrun-tablebases](https://github.com/micpilar/wikipedia-speedrun-tablebases) |
 | Live probe | [micpilar.github.io/wikipedia-speedrun-tablebases](https://micpilar.github.io/wikipedia-speedrun-tablebases/) |
@@ -58,28 +58,30 @@ graph/
   reverse.bin         CSR in-links
   meta.txt            build statistics
 
-endings/
+endings-20261201/
   00/…ff/            256 shards, keyed by target_idx & 0xff
   <target_idx>.wtd    header + zstd-compressed uint8 distance array
   <target_idx>.json   title, page id, layer counts, BFS time, file size
   vital3.txt          source Level 3 ending list
   vital4.txt          source Level 4 ending list
 
-site/
+site-20261201/
   manifest.json       totals, histogram, hashes
   endings.json.gz     the 10,029-row ending manifest used by the browser
   unreachable.json.gz sorted node ids with no path to any ending
   compare.json.gz     per-ending distance changes vs the previous dump
-  titles/            256 gzip title chunks + index
-  pageids/           256 gzip page-id buckets for O(log n) lookup
-  forward/           4096 gzip delta-coded out-link chunks + index
+  titles/            1024 gzip title chunks + index
+  pageids/           1024 gzip page-id buckets for O(log n) lookup
+  forward/           8192 gzip delta-coded out-link chunks + index
+
+site/manifest.json    stable pointer to the current release directories
 
 ondemand/
   index.json          on-demand endings computed after the snapshot
-  <node>.wtd          table produced by the GitHub Actions workflow
+  <node>.wtd          table produced by the local worker or Actions fallback
   <node>.json         metadata for that table
 
-diffs/
+diffs-20261201/
   summary.json        graph-level counts for the snapshot pair
   00/…ff/            256 shards, keyed by the *new* ending node
   <node>.wdx          compact old-distance delta, one byte per new article
@@ -91,8 +93,12 @@ index/
   summary.json        aggregate totals
 ```
 
+The previous release remains under `site/`, `endings/` and `diffs/` for
+rollback. The stable `site/manifest.json` names the current directories, so
+always follow its `data_base`, `endings_base` and `diffs_base` fields.
+
 `<target_idx>` is the title-sorted node id of the ending.  A `.wtd` file for
-`target_idx = 4615877` lives at `endings/c5/4615877.wtd`.
+`target_idx = 4624112` lives at `endings-20261201/f0/4624112.wtd`.
 
 ## Quick start
 
@@ -100,9 +106,13 @@ index/
 git clone https://github.com/micpilar/wikipedia-speedrun-tablebases
 cd wikipedia-speedrun-tablebases
 
-# full dataset (~20 GB) into an ignored folder
+# current release (~20 GB) into an ignored folder
 hf download micpilar/wikipedia-speedrun-tablebases \
-  --repo-type dataset --local-dir wtb-data
+  --repo-type dataset \
+  --include "graph/*" "endings-20261201/*" "site-20261201/*" \
+            "diffs-20261201/*" "index/*" "ondemand/*" "dumps/*" \
+            "site/manifest.json" \
+  --local-dir wtb-data
 ```
 
 To fetch only the graph plus one ending instead (about 6.3 GB):
@@ -110,7 +120,7 @@ To fetch only the graph plus one ending instead (about 6.3 GB):
 ```sh
 hf download micpilar/wikipedia-speedrun-tablebases \
   --repo-type dataset \
-  --include "graph/*" "endings/c5/4615877.*" "index/endings.tsv" \
+  --include "graph/*" "endings-20261201/f0/4624112.*" "index/endings.tsv" \
   --local-dir wtb-data
 ```
 
@@ -119,16 +129,16 @@ hf download micpilar/wikipedia-speedrun-tablebases \
 The Python reader has no third-party dependencies (it loads libzstd via `ctypes`):
 
 ```sh
-python3 scripts/tablebase.py --graph wtb-data/graph --endings wtb-data/endings \
+python3 scripts/tablebase.py --graph wtb-data/graph --endings wtb-data/endings-20261201 \
         --end Moon --start Pizza
 # target: Moon
-# target_idx: 4615877
+# target_idx: 4624112
 # page_id: 19331
 # ...
 # path from Pizza to Moon: 3 clicks
 #   0  Pizza
-#   1  Bicerin
-#   2  List of sovereign states
+#   1  2010 United States tomato shortage
+#   2  United States
 #   3  Moon
 ```
 
@@ -138,11 +148,11 @@ sys.path.insert(0, "scripts")
 from tablebase import Graph, Tablebase
 
 g = Graph("wtb-data/graph")
-tb = Tablebase(g, "wtb-data/endings", "Moon")
+tb = Tablebase(g, "wtb-data/endings-20261201", "Moon")
 
 tb.distance("Pizza")                    # 3
 [g.title(u) for u in tb.layer(1)][:5]   # articles one click from Moon
-[g.title(u) for u in tb.path("Pizza")]  # ['Pizza', 'Bicerin', 'List of sovereign states', 'Moon']
+[g.title(u) for u in tb.path("Pizza")]  # ['Pizza', '2010 United States tomato shortage', 'United States', 'Moon']
 ```
 
 Distances are `0` for the ending itself, `1–6` for reachable articles, and `255`
@@ -157,8 +167,8 @@ is every article that links directly to it; layer `255` is unreachable.
   as a link to its target.
 - **Only namespace-0 articles are nodes.**  Red links, categories, files, and other
   namespaces are excluded; duplicate and self-links are removed.
-- **This is a snapshot.**  Articles edited after 2026-11-01 can differ from the live
-  site.  The published diff shows exactly which distances changed in the next dump.  The 2,181 unreachable articles are a property of this snapshot's graph,
+- **This is a snapshot.**  Articles edited after 2026-12-01 can differ from the live
+  site.  The published diff shows exactly which distances changed in the next dump.  The 2,191 unreachable articles are a property of this snapshot's graph,
   not a claim about all time.
 
 ## Default ending set
@@ -166,7 +176,7 @@ is every article that links directly to it; layer `255` is unreachable.
 The 10,029 endings are the resolved union of Wikipedia's
 [Level 3](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/3) and
 [Level 4](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/4) vital
-articles.  Level 3 alone produced 1,003 tables (1.22 GB); Level 4 added the rest.
+articles.  Level 3 alone produced 1,003 tables (1.23 GB); Level 4 added the rest.
 Source lists and resolution notes are in `endings/`.
 
 Any article can be an ending.  The code's `wtb gen` command resolves the title,
@@ -198,7 +208,7 @@ review by [@micpilar](https://github.com/micpilar).
   title  = {Wikipedia Speedrun Tablebases: exact click distances for 10,029 endings},
   author = {micpilar},
   year   = {2026},
-  note   = {English Wikipedia 2026-11-01 dump; built with DeepSeek V4.1 Flash in OpenCode},
+  note   = {English Wikipedia 2026-12-01 dump; built with DeepSeek V4.1 Flash in OpenCode},
   url    = {https://github.com/micpilar/wikipedia-speedrun-tablebases}
 }
 ```

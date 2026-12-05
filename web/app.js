@@ -51,15 +51,30 @@ const qsp = new URLSearchParams(location.search);
 const LOCAL = location.protocol === 'file:' || ['localhost', '127.0.0.1', ''].includes(location.hostname);
 const HF_DATASET = 'https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases/resolve/main';
 const trimSlash = (s) => s.replace(/\/+$/, '');
+const dataOverride = qsp.get('data');
+const datasetOverride = qsp.get('dataset');
+const endingsOverride = qsp.get('endings');
+const diffsOverride = qsp.get('diffs');
 const SITE_BASE = trimSlash(
-  qsp.get('data') || (LOCAL ? new URL('../site_data/', location.href).href : HF_DATASET + '/site')
+  dataOverride || (LOCAL ? new URL('../site_data/', location.href).href : HF_DATASET + '/site')
 );
 const DATASET_BASE = trimSlash(
-  qsp.get('dataset') || (LOCAL ? new URL('../', location.href).href : HF_DATASET)
+  datasetOverride || (LOCAL ? new URL('../', location.href).href : HF_DATASET)
 );
-const DIFF_BASE = trimSlash(
-  qsp.get('diffs') || (LOCAL ? new URL('../diffs/', location.href).href : DATASET_BASE + '/diffs')
+// Shards, tables and diffs can live in versioned directories advertised by
+// the manifest, so a new snapshot upload never overwrites the live one.
+let DATA_BASE = SITE_BASE;
+let ENDINGS_BASE = trimSlash(endingsOverride || DATASET_BASE + '/endings');
+let DIFF_BASE = trimSlash(
+  diffsOverride || (LOCAL ? new URL('../diffs/', location.href).href : DATASET_BASE + '/diffs')
 );
+
+function applyManifestBases(manifest) {
+  if (!manifest) return;
+  if (!dataOverride && !LOCAL) DATA_BASE = trimSlash(manifest.data_base || DATA_BASE);
+  if (!endingsOverride && !LOCAL) ENDINGS_BASE = trimSlash(manifest.endings_base || ENDINGS_BASE);
+  if (!diffsOverride && !LOCAL) DIFF_BASE = trimSlash(manifest.diffs_base || DIFF_BASE);
+}
 
 const state = {
   lastView: null,
@@ -239,7 +254,8 @@ async function loadCore() {
   try {
     const manifest = await fetchJSON(`${SITE_BASE}/manifest.json`);
     state.manifest = manifest;
-    const raw = await fetchBytes(`${SITE_BASE}/endings.json.gz`);
+    applyManifestBases(manifest);
+    const raw = await fetchBytes(`${DATA_BASE}/endings.json.gz`);
     state.endings = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
     for (const e of state.endings) {
       e.l1 = Number(e.l1 ?? e.c?.[1] ?? 0);
@@ -319,7 +335,7 @@ function findEnding(title) {
 
 async function getTitleIndex() {
   if (state.titleIndex) return state.titleIndex;
-  state.titleIndex = await fetchJSON(`${SITE_BASE}/titles/index.json`);
+  state.titleIndex = await fetchJSON(`${DATA_BASE}/titles/index.json`);
   return state.titleIndex;
 }
 
@@ -337,7 +353,7 @@ async function getTitleChunk(c) {
   if (state.titlePending.has(c)) return state.titlePending.get(c);
   const p = (async () => {
     const width = String(chunking().title_chunks - 1).length;
-    const raw = await fetchBytes(`${SITE_BASE}/titles/${pad(c, width)}.gz`);
+    const raw = await fetchBytes(`${DATA_BASE}/titles/${pad(c, width)}.gz`);
     const text = new TextDecoder().decode(await gunzip(raw));
     const byIdx = new Map();
     const byTitle = new Map();
@@ -379,7 +395,7 @@ async function getTitles(ids) {
 
 async function getUnreachable() {
   if (state.unreachable) return state.unreachable;
-  const raw = await fetchBytes(`${SITE_BASE}/unreachable.json.gz`);
+  const raw = await fetchBytes(`${DATA_BASE}/unreachable.json.gz`);
   const data = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
   state.unreachable = { set: new Set(data.ids), count: data.count, source: data.source };
   return state.unreachable;
@@ -406,7 +422,7 @@ async function getPageidBucket(b) {
   }
   const buckets = chunking().pageid_buckets;
   const name = buckets > 256 ? hex3(b) : hex2(b);
-  const raw = await fetchBytes(`${SITE_BASE}/pageids/${name}.gz`);
+  const raw = await fetchBytes(`${DATA_BASE}/pageids/${name}.gz`);
   const buf = await gunzip(raw);
   lru(state.pageidBuckets, b, buf, 8);
   return buf;
@@ -558,7 +574,7 @@ async function loadTablebase(idx) {
   const p = (async () => {
     const path = state.ondemandIdx.has(idx)
       ? `${DATASET_BASE}/ondemand/${idx}.wtd`
-      : `${DATASET_BASE}/endings/${hex2(idx)}/${idx}.wtd`;
+      : `${ENDINGS_BASE}/${hex2(idx)}/${idx}.wtd`;
     let data = null;
     try {
       data = await loadTablebaseWorker(idx, path);
@@ -637,7 +653,7 @@ async function getCompareData() {
     return null;
   }
   try {
-    const raw = await fetchBytes(`${SITE_BASE}/${state.manifest.compare_file}`);
+    const raw = await fetchBytes(`${DATA_BASE}/${state.manifest.compare_file}`);
     const data = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
     state.compare = data;
     state.compareMap = new Map((data.rows || []).map((r) => [r.i, r]));
@@ -677,7 +693,7 @@ function compareLabel(kind) {
 
 async function getForwardIndex() {
   if (state.forwardIndex) return state.forwardIndex;
-  state.forwardIndex = await fetchJSON(`${SITE_BASE}/forward/index.json`);
+  state.forwardIndex = await fetchJSON(`${DATA_BASE}/forward/index.json`);
   return state.forwardIndex;
 }
 
@@ -690,7 +706,7 @@ async function getForwardChunk(c) {
   }
   if (state.forwardPending.has(c)) return state.forwardPending.get(c);
   const p = (async () => {
-    const raw = await fetchBytes(`${SITE_BASE}/forward/${pad(c, 4)}.gz`);
+    const raw = await fetchBytes(`${DATA_BASE}/forward/${pad(c, 4)}.gz`);
     const buf = await gunzip(raw);
     const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     const start = dv.getUint32(0, true);
@@ -1191,7 +1207,7 @@ function showOndemandRequest(rawTitle, { startTitle = '', reroll = null } = {}) 
     <div class="ondemand-main">
       <div class="section-label"><span>Not precomputed yet</span><span class="aside">on-demand table</span></div>
       <h2>“${esc(title)}” has no table yet.</h2>
-      <p>The site ships exact tables for ${fmt(state.manifest?.endings || 10029)} endings. You can request this one: the worker runs the same reverse BFS over the ${fmt(state.manifest?.articles || 7260698)}-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
+      <p>The site ships exact tables for ${fmt(state.manifest?.endings || 10029)} endings. You can request this one: the worker runs the same reverse BFS over the ${fmt(state.manifest?.articles || 7272843)}-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
       ${pairLine}
       <div class="ondemand-actions">
         <button class="primary-btn" id="od-request" type="button"><svg><use href="#i-target"/></svg> Request computation</button>

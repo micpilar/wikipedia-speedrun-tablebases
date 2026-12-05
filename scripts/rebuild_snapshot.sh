@@ -81,7 +81,8 @@ mv "$DIFFS_NEW" "$ROOT/diffs"
 python3 "$ROOT/scripts/make_site_data.py" \
   --graph "$ROOT/graph" --endings "$ROOT/endings" --index "$ROOT/index" \
   --diffs "$ROOT/diffs" --old-manifest "$ARCHIVE/site_data/manifest.json" \
-  --out "$ROOT/site_data" --workers "${WORKERS:-8}"
+  --out "$ROOT/site_data" --workers "${WORKERS:-8}" \
+  --data-path "site-$NEW" --endings-path "endings-$NEW" --diffs-path "diffs-$NEW"
 
 cat <<MSGS
 
@@ -92,6 +93,7 @@ rebuild complete: $OLD -> $NEW
   diffs:    $ROOT/diffs
   site:     $ROOT/site_data
 
-Next: validate, sync web/ to docs/, upload endings + site/ + diffs/ to HF,
-then commit and push.
+Next: validate, upload endings-$NEW + site-$NEW + diffs-$NEW to HF, update the
+site/manifest.json pointer, sync web/ to docs/, upload the Space app, then
+commit and push.
 MSGS

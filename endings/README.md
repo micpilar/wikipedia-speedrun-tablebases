@@ -6,7 +6,7 @@ dump are skipped with a warning.
 
 | File | Titles | Source | Notes |
 |---|---:|---|---|
-| `vital3.txt` | 1,004 | [Wikipedia:Vital articles/Level/3](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/3) | ~1,000 core articles; one title ("Geographical regions") is unresolved in the 2026-11-01 snapshot |
+| `vital3.txt` | 1,004 | [Wikipedia:Vital articles/Level/3](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/3) | ~1,000 core articles; one title ("Geographical regions") is unresolved in the 2026-12-01 snapshot |
 | `vital4.txt` | 10,027 | [Wikipedia:Vital articles/Level/4](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/4) | ~10,000 articles, the set used by several speedrun sites |
 | `demo10.txt` | 10 | hand-written | smoke test / benchmark |
 

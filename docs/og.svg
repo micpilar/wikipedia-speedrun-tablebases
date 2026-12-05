@@ -48,7 +48,7 @@
   <text x="60" y="356" font-family="Liberation Serif, serif" font-size="96" font-weight="500" fill="#e9f1f8" letter-spacing="-4">How many clicks</text>
   <text x="60" y="455" font-family="Liberation Serif, serif" font-size="96" font-weight="500" font-style="italic" fill="url(#accent)" letter-spacing="-4">from here to there?</text>
 
-  <text x="64" y="512" font-family="Liberation Sans, sans-serif" font-size="20" fill="#93a8bd">Exact shortest-path distances between 7.26 million Wikipedia articles.</text>
+  <text x="64" y="512" font-family="Liberation Sans, sans-serif" font-size="20" fill="#93a8bd">Exact shortest-path distances between 7.27 million Wikipedia articles.</text>
 
   <g font-family="Liberation Sans, sans-serif" font-size="14" font-weight="700" fill="#c9d7e5" letter-spacing="2.4">
     <g transform="translate(64 552)">
@@ -57,15 +57,15 @@
     </g>
     <g transform="translate(278 552)">
       <rect width="212" height="42" rx="21" fill="#101821" stroke="#223140"/>
-      <text x="20" y="26">7,260,698 ARTICLES</text>
+      <text x="20" y="26">7,272,843 ARTICLES</text>
     </g>
     <g transform="translate(504 552)">
       <rect width="196" height="42" rx="21" fill="#101821" stroke="#223140"/>
-      <text x="20" y="26">715M LINKS</text>
+      <text x="20" y="26">718M LINKS</text>
     </g>
     <g transform="translate(714 552)">
       <rect width="212" height="42" rx="21" fill="#101821" stroke="#223140"/>
-      <text x="20" y="26" fill="#5eead4">12.46 GB TABLES</text>
+      <text x="20" y="26" fill="#5eead4">12.47 GB TABLES</text>
     </g>
   </g>
 
