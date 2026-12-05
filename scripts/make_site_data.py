@@ -476,6 +476,24 @@ def main(argv=None) -> int:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--skip-existing", action="store_true")
     ap.add_argument(
+        "--dataset-base",
+        default=DATASET_BASE,
+        help="base URL for data/endings/diffs directories (default: HF dataset)",
+    )
+    ap.add_argument("--wiki", default="en", help="wiki id (en, pl, ...)")
+    ap.add_argument("--language", default="en", help="content language code")
+    ap.add_argument("--wiki-name", default="English Wikipedia")
+    ap.add_argument(
+        "--wiki-url",
+        default="https://en.wikipedia.org/wiki/",
+        help="base article URL for links",
+    )
+    ap.add_argument(
+        "--concepts",
+        default="",
+        help="optional cross-wiki concept comparison file inside --out",
+    )
+    ap.add_argument(
         "--data-path",
         default="site",
         help="dataset subdirectory advertised as data_base (default: site)",
@@ -497,6 +515,7 @@ def main(argv=None) -> int:
     )
     args = ap.parse_args(argv)
     only = {x.strip() for x in args.only.split(",") if x.strip()}
+    dataset_base = args.dataset_base.rstrip("/")
     os.makedirs(args.out, exist_ok=True)
 
     t0 = time.time()
@@ -556,6 +575,10 @@ def main(argv=None) -> int:
     manifest = {
         "name": "Wikipedia Speedrun Tablebases",
         "tagline": "Every article, every click, measured backwards.",
+        "wiki": args.wiki,
+        "language": args.language,
+        "wiki_name": args.wiki_name,
+        "wiki_url": args.wiki_url.rstrip("/") + "/",
         "snapshot": snapshot,
         "dump_date": dump_date,
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -585,12 +608,14 @@ def main(argv=None) -> int:
             "pageid_buckets": N_PAGEID_BUCKETS,
             "forward_chunks": N_FORWARD_CHUNKS,
         },
-        "dataset_base": DATASET_BASE,
-        "data_base": DATASET_BASE + "/" + args.data_path.strip("/"),
-        "endings_base": DATASET_BASE + "/" + args.endings_path.strip("/"),
-        "diffs_base": DATASET_BASE + "/" + args.diffs_path.strip("/"),
+        "dataset_base": dataset_base,
+        "data_base": dataset_base + "/" + args.data_path.strip("/"),
+        "endings_base": dataset_base + "/" + args.endings_path.strip("/"),
+        "diffs_base": dataset_base + "/" + args.diffs_path.strip("/"),
         "graph_meta": gm,
     }
+    if args.concepts:
+        manifest["concepts_file"] = args.concepts.strip("/")
     if "compare" in only:
         compare = build_compare(
             args.diffs, args.out, args.old_manifest, snapshot, mean_distance

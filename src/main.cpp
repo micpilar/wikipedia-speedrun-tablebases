@@ -9,6 +9,7 @@ static void usage() {
                  "wtb -- Wikipedia speedrun tablebase tools\n"
                  "\n"
                  "  wtb build --dumps DIR --out graph/ [--threads N] [--date YYYYMMDD]\n"
+                 "            [--prefix enwiki]\n"
                  "  wtb gen   --graph graph/ --endings FILE --out endings/ [--threads N]\n"
                  "            [--date YYYYMMDD] [--limit N] [--start N] [--level 1-19]\n"
                  "            [--force] [--dry-run]\n"

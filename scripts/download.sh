@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
-# Download and verify the English Wikipedia SQL dumps used by the tablebase.
+# Download and verify the MediaWiki SQL dumps used by a tablebase.
 #
-#   scripts/download.sh [DUMPS_DIR]                 # current "latest" snapshot
-#   WIKI_DATE=20261101 scripts/download.sh [DIR]    # exact archived snapshot
+#   scripts/download.sh [DUMPS_DIR]                 # current enwiki "latest"
+#   WIKI=plwiki scripts/download.sh [DIR]           # another language/project
+#   WIKI=plwiki WIKI_DATE=20261201 scripts/download.sh [DIR]
 #
 # The four files are the minimum needed to rebuild the article link graph.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DUMPS="${1:-$ROOT/dumps}"
+WIKI="${WIKI:-enwiki}"
 WIKI_DATE="${WIKI_DATE:-latest}"
 UA="WikipediaSpeedrunTablebase/1.0 (research; local build)"
 
 if [[ "$WIKI_DATE" == "latest" ]]; then
-  BASE="https://dumps.wikimedia.org/enwiki/latest"
-  PREFIX="enwiki-latest"
-  MD5_FILE="enwiki-latest-md5sums.txt"
+  BASE="https://dumps.wikimedia.org/${WIKI}/latest"
+  PREFIX="${WIKI}-latest"
+  MD5_FILE="${WIKI}-latest-md5sums.txt"
 else
-  BASE="https://dumps.wikimedia.org/enwiki/${WIKI_DATE}"
-  PREFIX="enwiki-${WIKI_DATE}"
+  BASE="https://dumps.wikimedia.org/${WIKI}/${WIKI_DATE}"
+  PREFIX="${WIKI}-${WIKI_DATE}"
   MD5_FILE="${PREFIX}-md5sums.txt"
 fi
 
@@ -31,7 +33,7 @@ echo "== downloading checksum list ($WIKI_DATE) =="
 curl -fsSL --retry 10 --retry-delay 5 -A "$UA" -o "$MD5_FILE" \
   "$BASE/$MD5_FILE"
 
-SNAPSHOT="$(grep -oE 'enwiki-[0-9]{8}-page\.sql\.gz' "$MD5_FILE" | head -1 | cut -d- -f2)"
+SNAPSHOT="$(grep -oE "${WIKI}-[0-9]{8}-page\.sql\.gz" "$MD5_FILE" | head -1 | cut -d- -f2)"
 if [[ -z "${SNAPSHOT}" ]]; then
   echo "could not determine snapshot date from $MD5_FILE" >&2
   exit 1
@@ -44,7 +46,7 @@ echo "snapshot date: $SNAPSHOT"
 
 for table in "${TABLES[@]}"; do
   file="${PREFIX}-${table}.sql.gz"
-  remote_file="enwiki-${SNAPSHOT}-${table}.sql.gz"
+  remote_file="${WIKI}-${SNAPSHOT}-${table}.sql.gz"
   echo "== $file =="
   curl -fL -C - --retry 10 --retry-delay 5 -A "$UA" -o "$file" "$BASE/$file"
   expected="$(awk -v f="$remote_file" '$2 == f { print $1; exit }' "$MD5_FILE")"

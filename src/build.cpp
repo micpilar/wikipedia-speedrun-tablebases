@@ -528,12 +528,14 @@ int cmd_build(int argc, char** argv) {
     std::string graph = "graph";
     int threads = (int)std::thread::hardware_concurrency();
     std::string dump_date = "unknown";
+    std::string prefix = "enwiki";
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--dumps" && i + 1 < argc) dumps = argv[++i];
         else if (a == "--out" && i + 1 < argc) graph = argv[++i];
         else if (a == "--threads" && i + 1 < argc) threads = std::atoi(argv[++i]);
         else if (a == "--date" && i + 1 < argc) dump_date = argv[++i];
+        else if (a == "--prefix" && i + 1 < argc) prefix = argv[++i];
         else die("unknown build option: " + a);
     }
     if (threads < 1) threads = 1;
@@ -543,8 +545,8 @@ int cmd_build(int argc, char** argv) {
     auto find_dump = [&](const std::string& table) {
         std::vector<std::string> candidates;
         if (dump_date.size() == 8)
-            candidates.push_back(dumps + "/enwiki-" + dump_date + "-" + table + ".sql.gz");
-        candidates.push_back(dumps + "/enwiki-latest-" + table + ".sql.gz");
+            candidates.push_back(dumps + "/" + prefix + "-" + dump_date + "-" + table + ".sql.gz");
+        candidates.push_back(dumps + "/" + prefix + "-latest-" + table + ".sql.gz");
         for (const auto& path : candidates) {
             std::FILE* f = std::fopen(path.c_str(), "rb");
             if (f) {
