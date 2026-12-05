@@ -252,7 +252,7 @@ async function copyText(text) {
 async function loadCore() {
   taskStart();
   try {
-    const manifest = await fetchJSON(`${SITE_BASE}/manifest.json`);
+    const manifest = await fetchJSON(`${SITE_BASE}/manifest.json?t=${Date.now()}`);
     state.manifest = manifest;
     applyManifestBases(manifest);
     const raw = await fetchBytes(`${DATA_BASE}/endings.json.gz`);
