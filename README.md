@@ -21,6 +21,10 @@ The result is a tablebase in the chess sense: instead of “distance to mate”,
 “distance to the target article”. One byte per article. No heuristic, no sampling,
 no query server.
 
+**Scope:** this release covers English Wikipedia namespace-0 articles only. Other
+language editions and other MediaWiki projects are not included; each would need
+its own dump, graph build and table set.
+
 | | |
 |---|---:|
 | Articles (namespace-0, non-redirect) | **7,272,843** |
@@ -316,13 +320,13 @@ replace `site/manifest.json`; the previous release stays live during the upload
 and remains available for rollback:
 
 ```sh
-REPO=micpilar/wikipedia-speedrun-tablebases
-hf upload $REPO endings endings-20261201 --repo-type dataset
-hf upload $REPO site_data site-20261201 --repo-type dataset
-hf upload $REPO diffs diffs-20261201 --repo-type dataset
-hf upload $REPO graph graph --repo-type dataset        # worker fallback
-hf upload $REPO site_data/manifest.json site/manifest.json --repo-type dataset
+scripts/publish_release.sh --all   # data dirs, index, app, cards, manifest last
+scripts/publish_release.sh         # app/cards/manifest only, for a release already uploaded
+scripts/publish_release.sh --verify
 ```
+
+`publish_release.sh` is idempotent: `hf upload` hashes remote files and transfers
+only what changed, and the stable manifest is always written last.
 
 ## Data format
 

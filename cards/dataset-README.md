@@ -22,6 +22,9 @@ sets, built from the **2026-12-01** English Wikipedia SQL dumps.  For every arti
 and every ending it stores the minimum number of internal links that must be clicked
 to reach that ending — one byte per article, not a heuristic.
 
+This release is **English Wikipedia only**. Other language editions and MediaWiki
+projects would need their own graph build and separate tables.
+
 - **7,272,843** article nodes
 - **717,825,622** unique directed links
 - **10,029** precomputed endings
@@ -41,8 +44,9 @@ to reach that ending — one byte per article, not a heuristic.
 The browser probe runs entirely client-side: it fetches one ~1.2 MB table, decompresses
 it with zstd in JavaScript, and reconstructs the shortest path by walking
 the forward link graph.  No query server is involved.  Any other English Wikipedia
-article can be requested from the site: a GitHub Actions workflow runs the same
-reverse BFS, uploads the new table under `ondemand/`, and the page picks it up
+article can be requested from the site: the local worker (or the GitHub Actions
+fallback) runs the same reverse BFS, uploads the new table under `ondemand/`, and
+the page picks it up
 automatically.  The same site can compare
 the current snapshot with the previous one: `compare.json.gz` carries the summary,
 and one small `.wdx` file per ending carries the exact per-article distance changes.

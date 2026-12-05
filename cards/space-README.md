@@ -16,7 +16,9 @@ short_description: Exact click distances across 7.27M Wikipedia articles
 This static site answers that exactly, using precomputed reverse-BFS distance tables
 built from the **2026-12-01** English Wikipedia dump. It fetches one ~1.2 MB table
 from a Hugging Face dataset and does all decompression, path reconstruction and
-layer browsing in your browser. There is no query server.
+layer browsing in your browser. There is no query server. This release is
+**English Wikipedia only**; other language editions and MediaWiki projects are
+not included.
 
 - **10,029** endings · **7,272,843** articles · **717,825,622** links
 - Mean distance **3.053** clicks; maximum observed **6**

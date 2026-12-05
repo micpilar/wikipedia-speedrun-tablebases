@@ -1,5 +1,14 @@
 # FAQ
 
+### Does this work for other languages or other wikis?
+
+Not yet. Every table in this release is built from the English Wikipedia
+`pagelinks` dump. The pipeline is generic over a MediaWiki link dump, but another
+language edition or project (Wiktionary, Wikivoyage, a Fandom wiki, …) needs its
+own graph build and its own set of tables; distances cannot be reused across
+graphs. On-demand requests are limited to articles in the English Wikipedia
+snapshot.
+
 ### Why are the distances so short? Everything seems to be 3–6 clicks away.
 
 The English Wikipedia link graph is extremely well connected, and the default
