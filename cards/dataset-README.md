@@ -109,9 +109,10 @@ cd wikipedia-speedrun-tablebases
 # current release (~20 GB) into an ignored folder
 hf download micpilar/wikipedia-speedrun-tablebases \
   --repo-type dataset \
-  --include "graph/*" "endings-20261201/*" "site-20261201/*" \
-            "diffs-20261201/*" "index/*" "ondemand/*" "dumps/*" \
-            "site/manifest.json" \
+  --include "graph/*" --include "endings-20261201/*" \
+  --include "site-20261201/*" --include "diffs-20261201/*" \
+  --include "index/*" --include "ondemand/*" --include "dumps/*" \
+  --include "site/manifest.json" \
   --local-dir wtb-data
 ```
 
@@ -120,7 +121,8 @@ To fetch only the graph plus one ending instead (about 6.3 GB):
 ```sh
 hf download micpilar/wikipedia-speedrun-tablebases \
   --repo-type dataset \
-  --include "graph/*" "endings-20261201/f0/4624112.*" "index/endings.tsv" \
+  --include "graph/*" --include "endings-20261201/f0/4624112.*" \
+  --include "index/endings.tsv" \
   --local-dir wtb-data
 ```
 

@@ -313,7 +313,16 @@ python3 scripts/make_site_data.py
 `--endings-path endings-<date>` and `--diffs-path diffs-<date>` so the manifest
 advertises versioned dataset directories. Publish those directories first, then
 replace `site/manifest.json`; the previous release stays live during the upload
-and remains available for rollback.
+and remains available for rollback:
+
+```sh
+REPO=micpilar/wikipedia-speedrun-tablebases
+hf upload $REPO endings endings-20261201 --repo-type dataset
+hf upload $REPO site_data site-20261201 --repo-type dataset
+hf upload $REPO diffs diffs-20261201 --repo-type dataset
+hf upload $REPO graph graph --repo-type dataset        # worker fallback
+hf upload $REPO site_data/manifest.json site/manifest.json --repo-type dataset
+```
 
 ## Data format
 
@@ -361,7 +370,10 @@ and one `.wdx` on demand; it never needs the previous 12.5 GB of tables.
 
 The compact encoding exists because article distances are tiny. A full old table
 would cost another ~1.2 MB per ending; a diff is usually a few kilobytes because
-most distances do not change between monthly dumps.
+most distances do not change between monthly dumps. For 2026-11-01 → 2026-12-01,
+7,256,359 articles matched by page id, 16,484 were added, 4,339 were removed,
+and 200,544,327 article-ending distances changed (110,238,830 closer,
+90,305,497 farther; mean shift −0.0003 clicks).
 
 Regenerate the comparison summary and the manifest fields:
 
