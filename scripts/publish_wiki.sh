@@ -2,11 +2,12 @@
 # Publish the Polish tablebase to Hugging Face, idempotently.
 #
 #   scripts/publish_wiki.sh              # endings + site data + manifest
-#   scripts/publish_wiki.sh --all        # also upload pl/graph (~0.8 GB)
+#   scripts/publish_wiki.sh --all        # also upload pl/graph (~0.9 GB)
 #   scripts/publish_wiki.sh --manifest-only
 #   scripts/publish_wiki.sh --verify     # compare local/remote file counts
+#   scripts/publish_wiki.sh --no-app     # skip the shared app and cards
 #
-# The manifest is uploaded last, so the app never points at missing files.
+# The manifest is uploaded before the app, so the app never points at missing files.
 # Re-running is harmless: hf upload compares hashes and sends only changes.
 set -euo pipefail
 
@@ -14,6 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 REPO="${WTB_REPO:-micpilar/wikipedia-speedrun-tablebases}"
+SPACE="${WTB_SPACE:-micpilar/wikipedia-speedrun-probe}"
 # Do not use LANG: it is a standard locale variable in most shells.
 WIKI="${WTB_WIKI:-pl}"
 WORK="${WORK:-$ROOT/$WIKI}"
@@ -22,18 +24,21 @@ ALL=0
 VERIFY=0
 MANIFEST_ONLY=0
 DRY=0
+WITH_APP=1
 
 usage() {
   cat <<'EOF'
-Usage: scripts/publish_wiki.sh [--all] [--manifest-only] [--verify] [--dry-run]
+Usage: scripts/publish_wiki.sh [--all] [--manifest-only] [--verify] [--dry-run] [--no-app]
 
-  (default)        upload pl/endings-<date>, pl/site-<date>, then pl/manifest.json
+  (default)        upload pl/endings-<date>, pl/site-<date>, pl/manifest.json,
+                   then the shared app and cards
   --all            also upload pl/graph
   --manifest-only  only refresh pl/manifest.json
   --verify         compare local and remote file counts
   --dry-run        print the plan and sizes, then exit
+  --no-app         skip the shared app and cards
 
-The manifest is uploaded last. Re-running only transfers changed files.
+The manifest is uploaded before the app. Re-running only transfers changed files.
 EOF
 }
 
@@ -43,10 +48,13 @@ for arg in "$@"; do
     --manifest-only) MANIFEST_ONLY=1 ;;
     --verify) VERIFY=1 ;;
     --dry-run) DRY=1 ;;
+    --no-app) WITH_APP=0 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $arg" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+[[ "$MANIFEST_ONLY" == 1 ]] && WITH_APP=0
 
 VERSION="$(sed -n 's/^snapshot=//p' "$DUMPS/SNAPSHOT" | head -1)"
 if [[ -z "$VERSION" ]]; then
@@ -71,6 +79,7 @@ echo "release: $VERSION"
 echo "dataset: $REPO"
 echo "endings: $WTD_COUNT tables, $(du -sh "$WORK/endings" | cut -f1)"
 echo "site:    $(find "$WORK/site_data" -type f | wc -l) files, $(du -sh "$WORK/site_data" | cut -f1)"
+echo "app:     $(find web -type f | wc -l) files, $(du -sh web | cut -f1)"
 if [[ "$ALL" == 1 ]]; then
   echo "graph:   $(du -sh "$WORK/graph" | cut -f1)"
 fi
@@ -107,6 +116,23 @@ echo "== stable manifest (last) =="
 upload "$MANIFEST" "$WIKI/manifest.json" \
   --commit-message "Publish $WIKI $VERSION manifest"
 echo
+
+if [[ "$WITH_APP" == 1 ]]; then
+  echo "== shared app and cards =="
+  echo ">> web -> space:."
+  hf upload "$SPACE" web . --repo-type space \
+    --commit-message "Deploy multi-wiki app for $WIKI $VERSION" \
+    | sed 's/^/   /'
+  echo ">> cards/dataset-README.md -> dataset:README.md"
+  hf upload "$REPO" cards/dataset-README.md README.md --repo-type dataset \
+    --commit-message "Update dataset card for $WIKI $VERSION" \
+    | sed 's/^/   /'
+  echo ">> cards/space-README.md -> space:README.md"
+  hf upload "$SPACE" cards/space-README.md README.md --repo-type space \
+    --commit-message "Update Space card for $WIKI $VERSION" \
+    | sed 's/^/   /'
+  echo
+fi
 
 echo "== verify live manifest =="
 python3 - "$REPO" "$WIKI" "$VERSION" <<'PY'

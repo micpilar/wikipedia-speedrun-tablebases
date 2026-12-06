@@ -158,7 +158,8 @@ resolution; `Perm (okres)` is canonicalized to `Perm`). The EN↔PL mapping live
 is resumable: existing `.wtd` files are skipped, and the manifest is written last.
 Publish the versioned directories and then the stable `pl/manifest.json` with
 `scripts/publish_wiki.sh` (`--all` also uploads `pl/graph`; `--dry-run` prints the
-file counts and sizes without uploading).
+file counts and sizes without uploading). The same script updates the shared
+multi-wiki app and both Hugging Face cards; `--no-app` skips those small uploads.
 
 For a monthly refresh that keeps the previous snapshot available for comparison:
 
