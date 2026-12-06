@@ -298,7 +298,7 @@
           <button class="primary-btn" type="button" data-random="again">Generate article <svg><use href="#i-arrow"/></svg></button>
         </div>
       </div>
-      <p class="random-note" id="random-note">Uniformly sampled from the <span data-reachable>7,270,652</span> articles that can reach every precomputed ending. The <span data-unreachable>2,191</span> analyzed articles with no path are excluded.</p>
+      <p class="random-note" id="random-note">Uniformly sampled from the <span data-reachable>7,270,652</span> analyzed articles that can reach a precomputed ending. The <span data-unreachable>2,191</span> analyzed articles with no path are excluded. Random destinations skip endings with no inlinks.</p>
     </div>
   </section>
 
@@ -408,7 +408,7 @@
         <div class="card-kicker"><svg><use href="#i-layers"/></svg> The shape of Wikipedia</div>
         <h2>Everything is close</h2>
         <p>The link graph is dense and hub-dominated. Across all <span data-endings>10,029</span> endings the largest observed distance is <strong><span data-max-distance>6</span> clicks</strong>; the average distance from a random article to a random ending is about <strong data-mean-distance>3.05</strong>.</p>
-        <p>Most articles can reach every ending: <span data-reachable>7,270,652</span> can, while <span data-unreachable>2,191</span> cannot. The distances differ; the reachable set is almost entirely shared. That is a property of this snapshot, not a bug.</p>
+        <p>Most articles can reach the precomputed endings: <span data-reachable>7,270,652</span> can, while <span data-unreachable>2,191</span> cannot. The distances differ; the reachable set is almost entirely shared. That is a property of this snapshot, not a bug.<span id="no-inlink-note" hidden></span></p>
         <div class="hist" id="about-hist"></div>
       </article>
 

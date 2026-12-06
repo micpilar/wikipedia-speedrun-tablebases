@@ -2333,6 +2333,14 @@ function renderStaticStats() {
   $$('[data-mean-distance]').forEach((n) => { n.textContent = m.mean_distance.toFixed(2); });
   $$('[data-reachable]').forEach((n) => { n.textContent = fmt(m.reachable); });
   $$('[data-unreachable]').forEach((n) => { n.textContent = fmt(m.unreachable); });
+  const noInlink = state.endings.filter((e) => Number(e.n || 0) <= 1);
+  const noInlinkNote = $('#no-inlink-note');
+  if (noInlinkNote) {
+    noInlinkNote.hidden = !noInlink.length;
+    noInlinkNote.textContent = noInlink.length
+      ? ` ${fmt(noInlink.length)} ending${noInlink.length === 1 ? ' has' : 's have'} no inlinks, so only the ending itself can reach ${noInlink.length === 1 ? 'it' : 'them'}. Random runs skip ${noInlink.length === 1 ? 'it' : 'them'} as destinations.`
+      : '';
+  }
   $$('[data-endings]').forEach((n) => { n.textContent = fmt(m.endings); });
   const maxDistance = Math.max(...state.endings.map((e) => e.d));
   $$('[data-max-distance]').forEach((n) => { n.textContent = maxDistance; });
