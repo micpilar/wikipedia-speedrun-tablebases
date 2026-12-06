@@ -21,15 +21,17 @@ DUMPS="${DUMPS:-$ROOT/dumps-$WIKI}"
 ALL=0
 VERIFY=0
 MANIFEST_ONLY=0
+DRY=0
 
 usage() {
   cat <<'EOF'
-Usage: scripts/publish_wiki.sh [--all] [--manifest-only] [--verify]
+Usage: scripts/publish_wiki.sh [--all] [--manifest-only] [--verify] [--dry-run]
 
   (default)        upload pl/endings-<date>, pl/site-<date>, then pl/manifest.json
   --all            also upload pl/graph
   --manifest-only  only refresh pl/manifest.json
   --verify         compare local and remote file counts
+  --dry-run        print the plan and sizes, then exit
 
 The manifest is uploaded last. Re-running only transfers changed files.
 EOF
@@ -40,6 +42,7 @@ for arg in "$@"; do
     --all) ALL=1 ;;
     --manifest-only) MANIFEST_ONLY=1 ;;
     --verify) VERIFY=1 ;;
+    --dry-run) DRY=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $arg" >&2; usage >&2; exit 2 ;;
   esac
@@ -56,10 +59,26 @@ GRAPH="$WIKI/graph"
 MANIFEST="$WORK/site_data/manifest.json"
 [[ -f "$MANIFEST" ]] || { echo "error: missing $MANIFEST" >&2; exit 1; }
 
+MANIFEST_ENDINGS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["endings"])' "$MANIFEST")"
+WTD_COUNT="$(find "$WORK/endings" -type f -name '*.wtd' | wc -l)"
+if [[ "$WTD_COUNT" -ne "$MANIFEST_ENDINGS" ]]; then
+  echo "error: $WORK/endings has $WTD_COUNT .wtd files but the manifest says $MANIFEST_ENDINGS" >&2
+  exit 1
+fi
+
 echo "wiki:    $WIKI"
 echo "release: $VERSION"
 echo "dataset: $REPO"
+echo "endings: $WTD_COUNT tables, $(du -sh "$WORK/endings" | cut -f1)"
+echo "site:    $(find "$WORK/site_data" -type f | wc -l) files, $(du -sh "$WORK/site_data" | cut -f1)"
+if [[ "$ALL" == 1 ]]; then
+  echo "graph:   $(du -sh "$WORK/graph" | cut -f1)"
+fi
 echo
+if [[ "$DRY" == 1 ]]; then
+  echo "dry run: nothing uploaded."
+  exit 0
+fi
 
 upload() { # upload <local> <remote> [extra args...]
   local local_path="$1" remote_path="$2"
