@@ -23,7 +23,7 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 const nf = new Intl.NumberFormat('en-US');
 const fmt = (n) => nf.format(n);
-const collator = new Intl.Collator('en');
+let collator = new Intl.Collator('en');
 const compact = (n) => {
   if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + 'B';
   if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M';
@@ -34,20 +34,41 @@ const bytes = (b) => (b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixe
 const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const wikiUrl = (title) =>
-  'https://en.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_')).replace(/%2F/g, '/');
+  (state.wikiUrl || WIKI_DEF.url) +
+  encodeURIComponent(title.replace(/ /g, '_')).replace(/%2F/g, '/');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pad = (n, w) => String(n).padStart(w, '0');
 const hex2 = (n) => (n & 0xff).toString(16).padStart(2, '0');
 const hex3 = (n) => (n & 0x3ff).toString(16).padStart(3, '0');
+const PL_UPPER = { 'ą': 'Ą', 'ć': 'Ć', 'ę': 'Ę', 'ł': 'Ł', 'ń': 'Ń', 'ó': 'Ó', 'ś': 'Ś', 'ź': 'Ź', 'ż': 'Ż' };
 const norm = (s) => {
   s = s.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
   if (s && s[0] >= 'a' && s[0] <= 'z') s = s[0].toUpperCase() + s.slice(1);
+  else if (s && PL_UPPER[s[0]]) s = PL_UPPER[s[0]] + s.slice(1);
   return s;
 };
 const distClass = (d) => (d === UNREACHABLE ? 'inf' : d >= 6 ? 'd6' : d === 5 ? 'd5' : d === 4 ? 'd4' : '');
 
 /* ------------------------------------------------------------------ config */
 const qsp = new URLSearchParams(location.search);
+const WIKI_DEFS = {
+  en: {
+    label: 'EN',
+    name: 'English Wikipedia',
+    url: 'https://en.wikipedia.org/wiki/',
+    manifest: 'site',
+    ondemand: true,
+  },
+  pl: {
+    label: 'PL',
+    name: 'Polish Wikipedia',
+    url: 'https://pl.wikipedia.org/wiki/',
+    manifest: 'pl',
+    ondemand: false,
+  },
+};
+const WIKI_ID = qsp.get('wiki') === 'pl' ? 'pl' : 'en';
+const WIKI_DEF = WIKI_DEFS[WIKI_ID];
 const LOCAL = location.protocol === 'file:' || ['localhost', '127.0.0.1', ''].includes(location.hostname);
 const HF_DATASET = 'https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases/resolve/main';
 const trimSlash = (s) => s.replace(/\/+$/, '');
@@ -55,19 +76,24 @@ const dataOverride = qsp.get('data');
 const datasetOverride = qsp.get('dataset');
 const endingsOverride = qsp.get('endings');
 const diffsOverride = qsp.get('diffs');
-const SITE_BASE = trimSlash(
-  dataOverride || (LOCAL ? new URL('../site_data/', location.href).href : HF_DATASET + '/site')
-);
+const wikiBase = (id) => LOCAL
+  ? new URL(id === 'pl' ? '../pl/site_data/' : '../site_data/', location.href).href
+  : `${HF_DATASET}/${id === 'pl' ? 'pl' : 'site'}`;
+const wikiEndingsBase = (id) => LOCAL
+  ? new URL(id === 'pl' ? '../pl/endings/' : '../endings/', location.href).href
+  : `${HF_DATASET}/${id === 'pl' ? 'pl/' : ''}endings`;
+const wikiDiffsBase = (id) => LOCAL
+  ? new URL(id === 'pl' ? '../pl/diffs/' : '../diffs/', location.href).href
+  : `${HF_DATASET}/${id === 'pl' ? 'pl/' : ''}diffs`;
+const SITE_BASE = trimSlash(dataOverride || wikiBase(WIKI_ID));
 const DATASET_BASE = trimSlash(
   datasetOverride || (LOCAL ? new URL('../', location.href).href : HF_DATASET)
 );
 // Shards, tables and diffs can live in versioned directories advertised by
 // the manifest, so a new snapshot upload never overwrites the live one.
 let DATA_BASE = SITE_BASE;
-let ENDINGS_BASE = trimSlash(endingsOverride || DATASET_BASE + '/endings');
-let DIFF_BASE = trimSlash(
-  diffsOverride || (LOCAL ? new URL('../diffs/', location.href).href : DATASET_BASE + '/diffs')
-);
+let ENDINGS_BASE = trimSlash(endingsOverride || wikiEndingsBase(WIKI_ID));
+let DIFF_BASE = trimSlash(diffsOverride || wikiDiffsBase(WIKI_ID));
 
 function applyManifestBases(manifest) {
   if (!manifest) return;
@@ -79,7 +105,13 @@ function applyManifestBases(manifest) {
 const state = {
   lastView: null,
   manifest: null,
+  wikiId: WIKI_ID,
+  wikiName: WIKI_DEF.name,
+  wikiUrl: WIKI_DEF.url,
+  language: WIKI_ID,
+  languages: null,
   endings: [],
+  randomEndings: null,
   endingMap: new Map(),
   endingLower: new Map(),
   ondemandRows: [],
@@ -153,6 +185,13 @@ const el = {
   compareContent: $('#compare-content'),
   compareHeadStats: $('#compare-head-stats'),
   compareLede: $('#compare-lede'),
+  languagesHeadStats: $('#languages-head-stats'),
+  languagesSummary: $('#languages-summary'),
+  languagesTable: $('#languages-table tbody'),
+  languagesCount: $('#languages-count'),
+  languagesSearch: $('#languages-search'),
+  languagesSort: $('#languages-sort'),
+  languagesPager: $('#languages-pagination'),
   aboutStats: $('#about-stats'),
   aboutHist: $('#about-hist'),
   aboutHeadStats: $('#about-head-stats'),
@@ -254,6 +293,11 @@ async function loadCore() {
   try {
     const manifest = await fetchJSON(`${SITE_BASE}/manifest.json?t=${Date.now()}`);
     state.manifest = manifest;
+    state.wikiId = manifest.wiki || WIKI_ID;
+    state.wikiName = manifest.wiki_name || WIKI_DEF.name;
+    state.wikiUrl = manifest.wiki_url || WIKI_DEF.url;
+    state.language = manifest.language || state.wikiId;
+    collator = new Intl.Collator(state.language === 'pl' ? 'pl' : 'en');
     applyManifestBases(manifest);
     const raw = await fetchBytes(`${DATA_BASE}/endings.json.gz`);
     state.endings = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
@@ -265,16 +309,23 @@ async function loadCore() {
     }
     state.endings.sort((a, b) => collator.compare(a.t, b.t));
     el.snapshot.textContent = manifest.snapshot;
-    document.title = 'WikiSpeed Tablebases — ' + manifest.snapshot;
+    document.title = `${state.wikiName} — ${manifest.snapshot} — WikiSpeed Tablebases`;
     for (const node of $$('[data-snapshot]')) node.textContent = manifest.snapshot;
+    for (const node of $$('[data-wiki-name]')) node.textContent = state.wikiName;
+    const pill = el.snapshot.closest('.snapshot-pill');
+    if (pill) pill.title = `${state.wikiName} dump date`;
     const desc = document.querySelector('meta[name="description"]');
-    if (desc) desc.setAttribute('content', `Probe precomputed shortest-path tablebases for the Wikipedia speedrun game. ${fmt(manifest.endings)} endings, ${fmt(manifest.articles)} articles, every click measured backwards from the ${manifest.snapshot} English Wikipedia dump.`);
+    if (desc) desc.setAttribute('content', `Probe precomputed shortest-path tablebases for the Wikipedia speedrun game. ${fmt(manifest.endings)} endings, ${fmt(manifest.articles)} articles, every click measured backwards from the ${manifest.snapshot} ${state.wikiName} dump.`);
   } finally {
     taskEnd();
   }
 }
 
 async function loadOndemand(force = false) {
+  if (!WIKI_DEF.ondemand) {
+    state.ondemandLoaded = true;
+    return;
+  }
   if (state.ondemandLoaded && !force) return;
   try {
     const index = await fetchJSON(`${DATASET_BASE}/ondemand/index.json?t=${Date.now()}`);
@@ -815,7 +866,7 @@ async function getLayerIds(endIdx, layer) {
 
 /* ------------------------------------------------------------------ wikipedia api */
 function wikiApi(params) {
-  const u = new URL('https://en.wikipedia.org/w/api.php');
+  const u = new URL('/w/api.php', state.wikiUrl || WIKI_DEF.url);
   u.search = new URLSearchParams({ format: 'json', origin: '*', ...params }).toString();
   return u.toString();
 }
@@ -839,7 +890,7 @@ async function opensearch(q) {
   const key = q.toLowerCase();
   if (state.opensearch.has(key)) return state.opensearch.get(key);
   const j = await fetchJSON(wikiApi({ action: 'opensearch', search: q, limit: '8', namespace: '0' }));
-  const items = (j[1] || []).map((t, i) => ({ title: t, sub: stripHtml(j[2]?.[i]) || 'Wikipedia article' }));
+  const items = (j[1] || []).map((t, i) => ({ title: t, sub: stripHtml(j[2]?.[i]) || `${state.wikiName} article` }));
   lru(state.opensearch, key, items, 40);
   return items;
 }
@@ -885,7 +936,7 @@ function showToastError(e) {
 }
 
 function setView(view) {
-  const views = ['probe', 'endings', 'layers', 'random', 'compare', 'about'];
+  const views = ['probe', 'endings', 'layers', 'random', 'compare', 'languages', 'about'];
   if (!views.includes(view)) view = 'probe';
   for (const v of views) {
     const node = document.getElementById('view-' + v);
@@ -906,7 +957,7 @@ function navigate(view, params = {}, replace = false) {
 function parseHash() {
   const h = location.hash.replace(/^#\/?/, '');
   const [v, q = ''] = h.split('?');
-  const view = ['probe', 'endings', 'layers', 'random', 'compare', 'about'].includes(v) ? v : 'probe';
+  const view = ['probe', 'endings', 'layers', 'random', 'compare', 'languages', 'about'].includes(v) ? v : 'probe';
   return { view, params: new URLSearchParams(q) };
 }
 
@@ -1031,9 +1082,9 @@ async function endingItems(q, { live = true } = {}) {
       if (seen.has(s.title.toLowerCase())) continue;
       items.push({
         title: s.title,
-        sub: 'English Wikipedia article · request a table',
-        badge: 'on demand',
-        request: true,
+        sub: `${state.wikiName} article${WIKI_DEF.ondemand ? ' · request a table' : ''}`,
+        badge: WIKI_DEF.ondemand ? 'on demand' : '',
+        request: WIKI_DEF.ondemand,
       });
       if (items.length >= 9) break;
     }
@@ -1050,15 +1101,17 @@ function setupCombos() {
     input: el.start,
     menu: el.startMenu,
     hint: el.startHint,
-    empty: 'No live Wikipedia suggestions. Press Enter to resolve exactly.',
+    empty: 'No live suggestions. Press Enter to resolve exactly.',
     getItems: async (q) => opensearch(q),
-    onSelect: (item) => { el.start.value = item.title; el.startHint.textContent = 'Any Wikipedia article'; },
+    onSelect: (item) => { el.start.value = item.title; el.startHint.textContent = `Any ${state.wikiName} article`; },
   });
   endCombo = makeCombo({
     input: el.end,
     menu: el.endMenu,
     hint: el.endHint,
-    empty: 'No table yet. Press Enter to request this article.',
+    empty: WIKI_DEF.ondemand
+      ? 'No table yet. Press Enter to request this article.'
+      : 'No precomputed ending matches.',
     getItems: async (q) => endingItems(q),
     onSelect: (item) => {
       el.end.value = item.title;
@@ -1195,6 +1248,16 @@ function showOndemandRequest(rawTitle, { startTitle = '', reroll = null } = {}) 
   const title = norm(rawTitle);
   if (!title) {
     showError('Ending required', 'Type the article title you want to reach.');
+    return;
+  }
+  if (!WIKI_DEF.ondemand) {
+    el.submit.disabled = false;
+    el.result.innerHTML = `<div class="empty-result slim">
+      <div class="empty-graphic"><svg><use href="#i-target"/></svg></div>
+      <div><h2>“${esc(title)}” is not in the ${esc(state.wikiName)} set.</h2>
+      <p>This release ships ${fmt(state.manifest?.endings || 0)} precomputed ${esc(state.wikiName)} endings. On-demand computation is currently available for English Wikipedia only.</p>
+      <p><a href="?wiki=en#/probe">Switch to English Wikipedia</a> or choose one of the precomputed Polish endings.</p></div>
+    </div>`;
     return;
   }
   const requestId = ondemandRequestId();
@@ -1508,6 +1571,7 @@ async function runProbe({ start, end, seed = 1, updateHash = true }) {
     }
     el.submit.disabled = false;
     if (!endRow) {
+      if (!WIKI_DEF.ondemand) el.endHint.textContent = 'not precomputed';
       showOndemandRequest(end);
       return;
     }
@@ -1609,13 +1673,24 @@ function pickTwoDistinct(list) {
   return [list[a], list[b]];
 }
 
+// A handful of endings can have no inlinks in a small wiki, so no other
+// article can reach them.  They are valid probe targets but must not be the
+// destination of a random run, or the challenge would be impossible.
+function randomEndingPool() {
+  if (!state.randomEndings) {
+    const reachable = state.endings.filter((e) => Number(e.n || 0) > 1);
+    state.randomEndings = reachable.length ? reachable : state.endings;
+  }
+  return state.randomEndings;
+}
+
 async function randomPair(mode) {
   const buttons = $$(`[data-random-pair="${mode}"]`);
   if (!buttons.length || buttons.some((b) => b.disabled)) return;
   buttons.forEach((b) => { b.disabled = true; });
   try {
     if (mode === 'ending-ending') {
-      const [a, b] = pickTwoDistinct(state.endings);
+      const [a, b] = pickTwoDistinct(randomEndingPool());
       if (!a || !b) throw new Error('The ending list is still loading.');
       setInput(el.start, a.t);
       setInput(el.end, b.t);
@@ -1624,18 +1699,26 @@ async function randomPair(mode) {
       return;
     }
 
-    let a = await pickRandomAnalyzed();
-    let b = await pickRandomAnalyzed();
-    for (let i = 0; i < 8 && b.idx === a.idx; i++) b = await pickRandomAnalyzed();
+    const a = await pickRandomAnalyzed();
+    let bTitle;
+    if (WIKI_DEF.ondemand) {
+      let b = await pickRandomAnalyzed();
+      for (let i = 0; i < 8 && b.idx === a.idx; i++) b = await pickRandomAnalyzed();
+      bTitle = b.title;
+    } else {
+      const pool = randomEndingPool();
+      const end = pool[Math.floor(Math.random() * pool.length)];
+      bTitle = end?.t || '';
+    }
     setInput(el.start, a.title);
-    setInput(el.end, b.title);
-    navigate('probe', { start: a.title, end: b.title }, true);
-    if (findEnding(b.title)) {
-      await runProbe({ start: a.title, end: b.title, seed: Math.floor(Math.random() * 1e9) });
+    setInput(el.end, bTitle);
+    navigate('probe', { start: a.title, end: bTitle }, true);
+    if (findEnding(bTitle)) {
+      await runProbe({ start: a.title, end: bTitle, seed: Math.floor(Math.random() * 1e9) });
     } else {
       ++state.probeSeq;
-      el.endHint.textContent = 'not precomputed · request a table';
-      showOndemandRequest(b.title, {
+      el.endHint.textContent = WIKI_DEF.ondemand ? 'not precomputed · request a table' : 'not precomputed';
+      showOndemandRequest(bTitle, {
         startTitle: a.title,
         reroll: () => randomPair('article-article'),
       });
@@ -2228,7 +2311,7 @@ function renderStaticStats() {
   el.ticker.innerHTML = [
     `<span><b>${fmt(m.endings)}</b> endings</span>`,
     `<span><b>${fmt(m.articles)}</b> articles</span>`,
-    `<span><b>${compact(m.graph_meta.edges ? Number(m.graph_meta.edges) : 715660733)}</b> links</span>`,
+    `<span><b>${compact(Number(m.graph_meta?.edges || 0))}</b> links</span>`,
     `<span><b>${bytes(total)}</b> of tables</span>`,
     `<span><b>${m.mean_distance.toFixed(2)}</b> mean clicks</span>`,
   ].join('');
@@ -2240,7 +2323,7 @@ function renderStaticStats() {
   ]);
   el.aboutHeadStats.innerHTML = statCards([
     [fmt(m.articles), 'articles'],
-    [compact(Number(m.graph_meta.edges || 715660733)), 'directed links'],
+    [compact(Number(m.graph_meta?.edges || 0)), 'directed links'],
     [fmt(m.endings), 'endings'],
     [m.mean_distance.toFixed(2), 'mean clicks'],
   ]);
@@ -2248,9 +2331,18 @@ function renderStaticStats() {
   $$('[data-footer-articles]').forEach((n) => { n.textContent = fmt(m.articles); });
   $$('[data-footer-endings]').forEach((n) => { n.textContent = fmt(m.endings); });
   $$('[data-mean-distance]').forEach((n) => { n.textContent = m.mean_distance.toFixed(2); });
+  $$('[data-reachable]').forEach((n) => { n.textContent = fmt(m.reachable); });
+  $$('[data-unreachable]').forEach((n) => { n.textContent = fmt(m.unreachable); });
+  $$('[data-endings]').forEach((n) => { n.textContent = fmt(m.endings); });
+  const maxDistance = Math.max(...state.endings.map((e) => e.d));
+  $$('[data-max-distance]').forEach((n) => { n.textContent = maxDistance; });
+  if (el.endingsSearch) el.endingsSearch.placeholder = `Search ${fmt(m.endings)} endings…`;
+  if (el.endHint) el.endHint.textContent = `${fmt(m.endings)} precomputed${WIKI_DEF.ondemand ? ' · type any article to compute it' : ''}`;
+  if (el.startHint) el.startHint.textContent = `Any ${state.wikiName} article`;
+  if (el.end) el.end.placeholder = WIKI_DEF.ondemand ? 'Search or request an ending' : 'Search an ending';
   el.aboutStats.innerHTML = [
     [fmt(m.articles), 'article nodes'],
-    [compact(Number(m.graph_meta.edges || 715660733)), 'unique links'],
+    [compact(Number(m.graph_meta?.edges || 0)), 'unique links'],
     [fmt(m.endings), 'precomputed endings'],
     [bytes(m.endings_bytes), 'compressed tables'],
     [m.mean_distance.toFixed(2), 'mean distance'],
@@ -2273,13 +2365,153 @@ function renderStaticStats() {
   );
 }
 
+/* ------------------------------------------------------------------ languages */
+async function fetchManifestFor(id) {
+  const base = dataOverride && id === WIKI_ID ? SITE_BASE : wikiBase(id);
+  return fetchJSON(`${base}/manifest.json?t=${Date.now()}`);
+}
+
+function conceptUrl(plManifest) {
+  const file = plManifest.concepts_file || 'concepts.json.gz';
+  if (LOCAL) return new URL(`../pl/site_data/${file}`, location.href).href;
+  return `${trimSlash(plManifest.data_base)}/${file}`;
+}
+
+async function loadLanguages() {
+  if (state.languages) return state.languages;
+  const [en, pl] = await Promise.all([fetchManifestFor('en'), fetchManifestFor('pl')]);
+  let concepts = null;
+  try {
+    const raw = await fetchBytes(conceptUrl(pl));
+    concepts = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
+  } catch {
+    concepts = null;
+  }
+  state.languages = { en, pl, concepts, q: '', sort: 'en', page: 0 };
+  return state.languages;
+}
+
+const langEdges = (m) => Number(m?.graph_meta?.edges || 0);
+const langMax = (m) => Math.max(...Object.keys(m?.max_distance_histogram || { 0: 1 }).map(Number));
+const sgn = (v, digits = 2) => `${v > 0 ? '+' : ''}${v.toFixed(digits)}`;
+
+function languageRows(L) {
+  const q = L.q.trim().toLowerCase();
+  let rows = L.concepts?.rows || [];
+  if (q) rows = rows.filter((r) => r[0].toLowerCase().includes(q) || r[1].toLowerCase().includes(q));
+  rows = rows.slice();
+  const d = (r) => r[3] - r[2];
+  if (L.sort === 'pl') rows.sort((a, b) => a[1].localeCompare(b[1], 'pl'));
+  else if (L.sort === 'delta-asc') rows.sort((a, b) => d(a) - d(b) || a[0].localeCompare(b[0], 'en'));
+  else if (L.sort === 'delta-desc') rows.sort((a, b) => d(b) - d(a) || a[0].localeCompare(b[0], 'en'));
+  else if (L.sort === 'en-mean') rows.sort((a, b) => b[2] - a[2] || a[0].localeCompare(b[0], 'en'));
+  else if (L.sort === 'pl-mean') rows.sort((a, b) => b[3] - a[3] || a[0].localeCompare(b[0], 'en'));
+  else rows.sort((a, b) => a[0].localeCompare(b[0], 'en'));
+  return rows;
+}
+
+function renderLanguageTable() {
+  const L = state.languages;
+  if (!L || !el.languagesTable) return;
+  const rows = languageRows(L);
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  if (L.page >= totalPages) L.page = totalPages - 1;
+  const page = L.page;
+  const slice = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  el.languagesCount.textContent = `${fmt(rows.length)} matched concept${rows.length === 1 ? '' : 's'}`;
+  el.languagesTable.innerHTML = slice.map((r) => {
+    const [en, pl, em, pm] = r;
+    const d = pm - em;
+    const cls = d < -0.005 ? 'good' : d > 0.005 ? 'bad' : '';
+    return `<tr>
+      <td><span class="end-title">${esc(en)}<small>English</small></span></td>
+      <td class="num">${em.toFixed(2)}</td>
+      <td><span class="end-title">${esc(pl)}<small>Polish</small></span></td>
+      <td class="num">${pm.toFixed(2)}</td>
+      <td class="num"><span class="delta-chip ${cls}">${sgn(d)}</span></td>
+      <td class="row-action"><a class="row-probe" href="?wiki=en#/probe?end=${encodeURIComponent(en)}">EN →</a> <a class="row-probe" href="?wiki=pl#/probe?end=${encodeURIComponent(pl)}">PL →</a></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="6" class="muted">No concepts match that filter.</td></tr>';
+  el.languagesPager.innerHTML = totalPages <= 1 ? '' : `
+    <button class="ghost-btn" type="button" data-lang-page="${page - 1}" ${page === 0 ? 'disabled' : ''}>← Prev</button>
+    <span class="mono">${page + 1} / ${totalPages}</span>
+    <button class="ghost-btn" type="button" data-lang-page="${page + 1}" ${page >= totalPages - 1 ? 'disabled' : ''}>Next →</button>`;
+  $$('[data-lang-page]', el.languagesPager).forEach((b) => b.addEventListener('click', () => {
+    L.page = Math.max(0, Math.min(totalPages - 1, Number(b.dataset.langPage)));
+    renderLanguageTable();
+  }));
+}
+
+async function renderLanguages() {
+  if (!el.languagesHeadStats) return;
+  el.languagesHeadStats.innerHTML = statCards([['…', 'loading both wikis']]);
+  try {
+    const L = await loadLanguages();
+    const { en, pl, concepts } = L;
+    const rows = concepts?.rows || [];
+    const delta = concepts?.delta_mean ?? (pl.mean_distance - en.mean_distance);
+    el.languagesHeadStats.innerHTML = statCards([
+      [fmt(en.articles), 'English articles'],
+      [fmt(pl.articles), 'Polish articles'],
+      [fmt(rows.length), 'matched concepts'],
+      [sgn(delta), 'PL − EN mean clicks'],
+    ]);
+
+    const signedBytes = (d) => (d === 0 ? '0' : (d > 0 ? '+' : '−') + bytes(Math.abs(d)));
+    const metricRows = [
+      ['Articles', fmt(en.articles), fmt(pl.articles), fmt(pl.articles - en.articles)],
+      ['Directed links', compact(langEdges(en)), compact(langEdges(pl)), compact(langEdges(pl) - langEdges(en))],
+      ['Precomputed endings', fmt(en.endings), fmt(pl.endings), fmt(pl.endings - en.endings)],
+      ['Mean distance', en.mean_distance.toFixed(3), pl.mean_distance.toFixed(3), sgn(pl.mean_distance - en.mean_distance, 3)],
+      ['Maximum distance', String(langMax(en)), String(langMax(pl)), String(langMax(pl) - langMax(en))],
+      ['Compressed tables', bytes(en.endings_bytes), bytes(pl.endings_bytes), signedBytes(pl.endings_bytes - en.endings_bytes)],
+      ['Reachable articles', fmt(en.reachable), fmt(pl.reachable), fmt(pl.reachable - en.reachable)],
+      ['Unreachable articles', fmt(en.unreachable), fmt(pl.unreachable), fmt(pl.unreachable - en.unreachable)],
+    ];
+    const metricTable = `<div class="table-scroll"><table class="data-table language-metrics">
+      <thead><tr><th>Metric</th><th class="num">English</th><th class="num">Polish</th><th class="num">PL − EN</th></tr></thead>
+      <tbody>${metricRows.map(([k, a, b, d]) => `<tr><td>${k}</td><td class="num">${a}</td><td class="num">${b}</td><td class="num">${d}</td></tr>`).join('')}</tbody>
+    </table></div>`;
+
+    let closer = '';
+    if (rows.length) {
+      let plCloser = 0, enCloser = 0, same = 0, sumEn = 0, sumPl = 0;
+      for (const r of rows) {
+        const d = r[3] - r[2];
+        if (d < -0.005) plCloser++;
+        else if (d > 0.005) enCloser++;
+        else same++;
+        sumEn += r[2]; sumPl += r[3];
+      }
+      closer = `<p class="language-lede">Across <strong>${fmt(rows.length)}</strong> matched vital concepts, Polish has the shorter mean distance for <strong>${fmt(plCloser)}</strong>, English for <strong>${fmt(enCloser)}</strong>, and <strong>${fmt(same)}</strong> are within 0.005 clicks. The average mean distance is <strong>${(sumEn / rows.length).toFixed(3)}</strong> clicks in English and <strong>${(sumPl / rows.length).toFixed(3)}</strong> in Polish.</p>`;
+    } else {
+      closer = '<p class="language-lede">The Polish concept comparison is not published yet.</p>';
+    }
+    el.languagesSummary.innerHTML = `<div class="card-kicker"><svg><use href="#i-compare"/></svg> Same method, two graphs</div>
+      <h2>English and Polish, side by side</h2>${closer}${metricTable}`;
+
+    if (!concepts) {
+      el.languagesTable.innerHTML = '<tr><td colspan="6" class="muted">No concept file found.</td></tr>';
+      el.languagesPager.innerHTML = '';
+      el.languagesCount.textContent = '';
+      return;
+    }
+    if (el.languagesSearch) el.languagesSearch.value = L.q;
+    if (el.languagesSort) el.languagesSort.value = L.sort;
+    renderLanguageTable();
+  } catch (e) {
+    el.languagesHeadStats.innerHTML = '';
+    el.languagesSummary.innerHTML = `<div class="error-card"><svg><use href="#i-warning"/></svg><div><h3>Could not load both wikis</h3><p>${esc(e.message || String(e))}</p></div></div>`;
+  }
+}
+
 function renderExamples() {
   el.examples.innerHTML = `<span class="examples-label">Random run</span>
     <button class="example-chip random-pair" type="button" data-random-pair="ending-ending">
       <svg><use href="#i-random"/></svg><b>Ending → ending</b><span class="chip-sub">both precomputed</span>
     </button>
     <button class="example-chip random-pair" type="button" data-random-pair="article-article">
-      <svg><use href="#i-random"/></svg><b>Article → article</b><span class="chip-sub">ending may need a table</span>
+      <svg><use href="#i-random"/></svg><b>Article → article</b><span class="chip-sub">${WIKI_DEF.ondemand ? 'ending may need a table' : 'ending precomputed'}</span>
     </button>`;
 }
 
@@ -2304,7 +2536,7 @@ async function onRoute() {
     }
   } else if (view === 'endings') {
     renderEndings();
-    if (!state.compare) {
+    if (!state.compare && WIKI_ID === 'en') {
       getCompareData().then((data) => {
         if (data && state.routes.view === 'endings') renderEndings();
       });
@@ -2322,7 +2554,13 @@ async function onRoute() {
   } else if (view === 'random') {
     await renderRandomView(params.get('article'));
   } else if (view === 'compare') {
-    await renderCompareView(params.get('end'));
+    if (WIKI_ID === 'pl') {
+      el.compareContent.innerHTML = `<div class="empty-result slim"><div class="empty-graphic"><svg><use href="#i-compare"/></svg></div><div><h2>Snapshot comparison is English-only.</h2><p>Polish has one published snapshot so far. Use <a href="?wiki=pl#/languages">Languages</a> to compare Polish and English stats and distances.</p></div></div>`;
+    } else {
+      await renderCompareView(params.get('end'));
+    }
+  } else if (view === 'languages') {
+    await renderLanguages();
   } else if (view === 'about') {
     // Stats are already rendered.
   }
@@ -2344,9 +2582,23 @@ function setupTheme() {
 
 function setupEvents() {
   let endingsSearchTimer = 0;
+  let languagesSearchTimer = 0;
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-random-pair]');
     if (btn && !btn.disabled) randomPair(btn.dataset.randomPair);
+  });
+  el.languagesSearch?.addEventListener('input', () => {
+    if (!state.languages) return;
+    state.languages.q = el.languagesSearch.value;
+    state.languages.page = 0;
+    clearTimeout(languagesSearchTimer);
+    languagesSearchTimer = setTimeout(renderLanguageTable, 90);
+  });
+  el.languagesSort?.addEventListener('change', () => {
+    if (!state.languages) return;
+    state.languages.sort = el.languagesSort.value;
+    state.languages.page = 0;
+    renderLanguageTable();
   });
   el.form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2362,8 +2614,8 @@ function setupEvents() {
     const a = el.start.value;
     el.start.value = el.end.value;
     el.end.value = a;
-    el.startHint.textContent = 'Any Wikipedia article';
-    el.endHint.textContent = `${fmt(state.manifest?.endings || 10029)} precomputed · type any article to compute it`;
+    el.startHint.textContent = `Any ${state.wikiName} article`;
+    el.endHint.textContent = `${fmt(state.manifest?.endings || 0)} precomputed${WIKI_DEF.ondemand ? ' · type any article to compute it' : ''}`;
   });
   el.endingsSearch.addEventListener('input', () => {
     state.endingsView.q = el.endingsSearch.value;
@@ -2408,12 +2660,37 @@ function setupEvents() {
   });
 }
 
+function switchWiki(id) {
+  if (id === WIKI_ID) return;
+  const u = new URL(location.href);
+  if (id === 'en') u.searchParams.delete('wiki');
+  else u.searchParams.set('wiki', id);
+  u.hash = location.hash || '#/probe';
+  location.href = u.toString();
+}
+
+function setupWikiChrome() {
+  $$('.wiki-btn').forEach((b) => {
+    const active = b.dataset.wiki === WIKI_ID;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+    b.addEventListener('click', () => switchWiki(b.dataset.wiki));
+  });
+  if (WIKI_ID === 'pl') {
+    $$('.main-nav a[data-view="compare"], .footer-links a[href="#/compare"]').forEach((a) => { a.hidden = true; });
+  }
+  $$('[data-ondemand-note]').forEach((n) => { n.hidden = !WIKI_DEF.ondemand; });
+  if (!WIKI_DEF.ondemand && el.end) el.end.placeholder = 'Search an ending';
+  if (WIKI_DEF.ondemand && el.end) el.end.placeholder = 'Search or request an ending';
+}
+
 function fileProtocolError() {
   el.result.innerHTML = `<div class="error-card"><svg><use href="#i-warning"/></svg><div><h3>Open this through a web server</h3><p>Browsers block data fetches from <code>file://</code>. Run <code>python3 -m http.server</code> in the repository root and open <code>http://localhost:8000/web/</code>, or use the hosted site.</p></div></div>`;
 }
 
 async function init() {
   setupTheme();
+  setupWikiChrome();
   setupEvents();
   if (location.protocol === 'file:') {
     fileProtocolError();

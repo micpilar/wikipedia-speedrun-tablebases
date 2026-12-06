@@ -1,6 +1,14 @@
 # Large, reproducible data (regenerate with scripts/)
 /dumps/*
 !/dumps/SNAPSHOT
+/dumps-*/*
+!/dumps-pl/SNAPSHOT
+/pl/graph*/
+/pl/endings/
+/pl/index/
+/pl/site_data/
+/pl/diffs/
+/pl/logs/
 /graph/*.bin
 /graph/edges.tmp
 /endings/*/*.wtd

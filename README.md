@@ -1,8 +1,9 @@
 # Wikipedia Speedrun Tablebases
 
-**How many clicks is it from any English Wikipedia article to a chosen ending?**
-This repository answers that exactly, for **10,029 endings**, using precomputed
-distance tables built from the **2026-12-01** Wikipedia dump.
+**How many clicks is it from any English or Polish Wikipedia article to a chosen
+ending?** This repository answers that exactly, for **10,029 English** and
+**9,391 Polish** endings, using precomputed distance tables built from the
+**2026-12-01** dumps of both wikis.
 
 [![WikiSpeed Tablebases](web/og.png)](https://micpilar.github.io/wikipedia-speedrun-tablebases/)
 
@@ -12,30 +13,33 @@ distance tables built from the **2026-12-01** Wikipedia dump.
 **Code:** [GitHub](https://github.com/micpilar/wikipedia-speedrun-tablebases)
 
 In a Wikipedia speedrun you are given a start article and an ending article and may
-only move by clicking links inside articles. This project builds the English
-Wikipedia link graph from the official Wikimedia SQL dumps and, for each ending,
-runs a reverse breadth-first search to compute the minimum number of clicks from
-**every** article to that ending.
+only move by clicking links inside articles. This project builds each wiki's link
+graph from the official Wikimedia SQL dumps and, for each ending, runs a reverse
+breadth-first search to compute the minimum number of clicks from **every** article
+to that ending.
 
 The result is a tablebase in the chess sense: instead of “distance to mate”, it stores
 “distance to the target article”. One byte per article. No heuristic, no sampling,
-no query server.
+no query server. The same static site serves both wikis, with an **EN / PL** switch
+and a **Languages** view that compares graph statistics and per-concept mean
+distances side by side.
 
-**Scope:** this release covers English Wikipedia namespace-0 articles only. Other
-language editions and other MediaWiki projects are not included; each would need
-its own dump, graph build and table set.
+**Scope:** this release covers namespace-0 articles in English and Polish
+Wikipedia. Other language editions and other MediaWiki projects are not included;
+each would need its own dump, graph build and table set. The English wiki keeps its
+on-demand queue; the Polish release ships precomputed endings only.
 
-| | |
-|---|---:|
-| Articles (namespace-0, non-redirect) | **7,272,843** |
-| Unique directed links | **717,825,622** |
-| Precomputed endings | **10,029** |
-| Compressed tables | **12.47 GB** |
-| Uncompressed distance arrays | **72.94 GB** |
-| Mean distance | **3.053** clicks |
-| Maximum observed distance | **6** clicks |
-| Reachable / unreachable articles | **7,270,652 / 2,191** |
-| Graph build | **803.4 s** on 8 threads |
+| | English | Polish |
+|---|---:|---:|
+| Articles (namespace-0, non-redirect) | **7,272,843** | **1,716,349** |
+| Unique directed links | **717,825,622** | **105,509,472** |
+| Precomputed endings | **10,029** | **9,391** |
+| Compressed tables | **12.47 GB** | **2.76 GB** |
+| Uncompressed distance arrays | **72.94 GB** | **16.12 GB** |
+| Mean distance | **3.053** clicks | **3.189** clicks |
+| Maximum observed distance | **6** clicks | **9** clicks |
+| Reachable / unreachable articles | **7,270,652 / 2,191** | **1,715,699 / 650** |
+| Graph build | **803.4 s** on 8 threads | **68.7 s** on 8 threads |
 
 ## What it can answer
 
@@ -48,22 +52,23 @@ For any article `A` and precomputed ending `E`:
 - Pick a random start at least `k` clicks from `E`.
 - Verify the tablebase's BFS optimality conditions.
 
-The browser probe does all of this client-side. It fetches one ~1.2 MB table,
-decompresses it with zstd in a Web Worker, reconstructs the path from the forward
-graph, and renders the full distance histogram. The main thread stays responsive
-while the table is decoded.
+The browser probe does all of this client-side. It fetches one table (0.3 MB for
+a typical Polish ending, 1.2 MB for English), decompresses it with zstd in a Web
+Worker, reconstructs the path from the forward graph, and renders the full
+distance histogram. The main thread stays responsive while the table is decoded.
 
-## Snapshot
+## Snapshots
 
-| | |
-|---|---|
-| Dump | English Wikipedia, **2026-12-01** |
-| Source | `https://dumps.wikimedia.org/enwiki/20261201/` |
-| Files | `page`, `redirect`, `linktarget`, `pagelinks` (SQL, gzip) |
-| Checksums | MD5, from `enwiki-20261201-md5sums.txt`; all verified |
-| Graph | namespace-0 articles, redirects resolved, duplicate/self/red links removed |
+| | English | Polish |
+|---|---|---|
+| Dump | **2026-12-01** | **2026-12-01** |
+| Source | `https://dumps.wikimedia.org/enwiki/20261201/` | `https://dumps.wikimedia.org/plwiki/20261201/` |
+| Files | `page`, `redirect`, `linktarget`, `pagelinks` (SQL, gzip) | same |
+| Checksums | MD5, from `enwiki-20261201-md5sums.txt`; verified | MD5, from `plwiki-20261201-md5sums.txt`; verified |
+| Graph | namespace-0 articles, redirects resolved, duplicate/self/red links removed | same |
 
-The exact dump filenames, sizes and MD5s are recorded in [`dumps/SNAPSHOT`](dumps/SNAPSHOT).
+The exact dump filenames, sizes and MD5s are recorded in
+[`dumps/SNAPSHOT`](dumps/SNAPSHOT) and [`dumps-pl/SNAPSHOT`](dumps-pl/SNAPSHOT).
 Raw dumps, graph binaries and `.wtd` tables are excluded from git because they are
 large and regenerable; the prebuilt copies live on Hugging Face.
 
@@ -76,7 +81,7 @@ reader has no third-party Python dependencies.
 git clone https://github.com/micpilar/wikipedia-speedrun-tablebases
 cd wikipedia-speedrun-tablebases
 
-# full dataset (~20 GB) into an ignored folder
+# full dataset (~24 GB) into an ignored folder
 hf download micpilar/wikipedia-speedrun-tablebases \
   --repo-type dataset --local-dir wtb-data
 
@@ -87,10 +92,19 @@ python3 scripts/tablebase.py --graph wtb-data/graph --endings wtb-data/endings \
 #   1  Bicerin
 #   2  List of sovereign states
 #   3  Moon
+
+# Polish release
+python3 scripts/tablebase.py --graph wtb-data/pl/graph \
+        --endings wtb-data/pl/endings-20261201 --end Perm --start Polska
+# path from Polska to Perm: 2 clicks
+#   0  Polska
+#   1  Góry Stołowe
+#   2  Perm
 ```
 
-To fetch just the graph and one ending (about 6.3 GB), use
-`--include "graph/*" "endings/c5/4615877.*"`.
+To fetch just the English graph and one ending (about 6.3 GB), use
+`--include "graph/*" "endings/c5/4615877.*"`. The Polish graph and one table are
+about 0.9 GB: `--include "pl/graph/*" "pl/endings-20261201/e3/1151459.*"`.
 
 If you built the data in this repository (see below), the paths are simply
 `--graph graph --endings endings`. The C++ tools default to those directories.
@@ -123,6 +137,27 @@ scripts/generate.sh endings/vital4.txt
            --out diffs --threads 8
 python3 scripts/make_site_data.py --only compare --diffs diffs
 ```
+
+### Polish release
+
+The Polish pipeline uses the same C++ tools and a checked-in ending set:
+
+```sh
+# 1. Download and MD5-verify the 2026-12-01 plwiki dumps (~1.0 GB).
+scripts/download_pl.sh
+
+# 2. Build pl/graph, 9,391 tables, browser shards and the EN↔PL concept file.
+WIKI=plwiki LANG=pl WIKI_NAME="Polish Wikipedia" \
+  WIKI_URL=https://pl.wikipedia.org/wiki/ scripts/build_wiki.sh
+```
+
+`endings/vital_pl.txt` is the Polish equivalent of the English Level 3 + Level 4
+vital-article set (9,404 source lines, 9,391 unique articles after redirect
+resolution; `Perm (okres)` is canonicalized to `Perm`). The EN↔PL mapping lives in
+`endings/vital_pl_map.tsv` and drives the Languages view. `scripts/build_wiki.sh`
+is resumable: existing `.wtd` files are skipped, and the manifest is written last.
+Publish the versioned directories and then the stable `pl/manifest.json` with
+`scripts/publish_wiki.sh` (`--all` also uploads `pl/graph`).
 
 For a monthly refresh that keeps the previous snapshot available for comparison:
 
@@ -172,7 +207,7 @@ the stored layer counts and the BFS condition over every edge.
 
 `wtb path` needs no tablebase: it runs a bidirectional BFS from both endpoints,
 so it answers any pair directly.  The snapshot tables still use a reverse BFS
-because one pass fills all 7.26M starts for an ending; see
+because one pass fills all 7.27M English starts for an ending; see
 [`docs/ALGORITHM.md`](docs/ALGORITHM.md#why-reverse-bfs-instead-of-a-bidirectional-search).
 
 ### Python
@@ -216,10 +251,16 @@ static, dependency-free browser application:
 - browses any distance layer and renders the histogram;
 - generates random starts from the articles that were actually analyzed;
 - launches random ending-to-ending or article-to-article runs from the probe page;
-- compares every ending with the previous dump and lists the biggest jumps;
+- compares every English ending with the previous dump and lists the biggest jumps;
+- switches between the English and Polish tablebases with the **EN / PL** control
+  (`?wiki=pl`), and compares both wikis in the **Languages** view (graph statistics
+  plus 9,403 matched concepts and their mean click distances);
 - supports shareable hash URLs such as
-  `#/probe?start=Pizza&end=Moon&seed=1`;
-- offers on-demand tables for any other English Wikipedia article (see below).
+  `#/probe?start=Pizza&end=Moon&seed=1` and
+  `?wiki=pl#/probe?start=Polska&end=Perm`;
+- offers on-demand tables for any other **English** Wikipedia article (see below).
+  Polish has no on-demand queue in this release; its Random view always picks a
+  precomputed ending, so every generated run is solvable.
 
 There is no probe backend. All distance and path queries happen on the client. The
 data shards are served from the Hugging Face dataset with CORS enabled.
@@ -257,11 +298,12 @@ recorded with a `PerformanceObserver` for `longtask`.
 
 ### On-demand endings
 
-The 10,029 precomputed endings cover the vital-article lists, but the graph can
-answer any namespace-0 article. When a requested ending has no table, the site
-offers a pre-filled GitHub issue. **Anyone with a GitHub account can submit
-one**; requests are serialized and limited to one per 10 seconds per author
-(and at most three open requests).
+The 10,029 English precomputed endings cover the vital-article lists, but the
+English graph can answer any namespace-0 article. When a requested ending has no
+table, the site offers a pre-filled GitHub issue. **Anyone with a GitHub account
+can submit one**; requests are serialized and limited to one per 10 seconds per
+author (and at most three open requests). The queue is **English-only**; the
+Polish release ships 9,391 precomputed endings and hides the request controls.
 
 The fast path is a worker on the machine that already has `graph/` and `wtb`:
 
@@ -305,6 +347,9 @@ For local development:
 python3 -m http.server 8000
 # open http://localhost:8000/web/
 # (local mode reads ./site_data and ./endings automatically)
+
+# Polish local mode reads ./pl/site_data and ./pl/endings
+# open http://localhost:8000/web/?wiki=pl#/probe
 ```
 
 Regenerate the browser shards with:
@@ -312,6 +357,9 @@ Regenerate the browser shards with:
 ```sh
 python3 scripts/make_site_data.py
 ```
+
+The Polish shards are produced by `scripts/build_wiki.sh`, which passes the
+`pl/site-20261201` and `pl/endings-20261201` paths to `make_site_data.py`.
 
 `scripts/rebuild_snapshot.sh` passes `--data-path site-<date>`,
 `--endings-path endings-<date>` and `--diffs-path diffs-<date>` so the manifest
@@ -358,9 +406,18 @@ diffs/<shard>/<node>.json
   per-ending diff statistics (faster, slower, added, removed, histogram)
 diffs/summary.json
   graph-level counts for the pair of snapshots
+
+pl/
+  graph/             same binary layout as the English graph
+  endings-20261201/  Polish .wtd tables and per-ending JSON
+  site-20261201/     manifest, endings index, concepts.json.gz, browser shards
+  manifest.json      stable pointer to the versioned Polish directories
 ```
 
-Node ids are assigned in title order, so layer listings come out alphabetically.
+The English and Polish trees are independent; the stable `pl/manifest.json` is
+uploaded last and names `pl/site-20261201`, `pl/endings-20261201` and
+`pl/diffs-20261201` (the last is not published while Polish has a single
+snapshot). Node ids are assigned in title order, so layer listings come out alphabetically.
 See [`docs/FORMAT.md`](docs/FORMAT.md) for the byte-level `.wtd` and graph layouts.
 
 ## Snapshot comparison
@@ -371,6 +428,10 @@ sorted by title, so a new article can shift every later number. For each ending,
 article encodes the old distance, "new article", or a reachability change (see
 [`docs/FORMAT.md`](docs/FORMAT.md)). The browser Compare view fetches the summary
 and one `.wdx` on demand; it never needs the previous 12.5 GB of tables.
+
+The Compare view is **English-only** for now. Polish has one published snapshot,
+so the site hides the Compare navigation and diff-only controls under `?wiki=pl`;
+the **Languages** view is the cross-wiki comparison for this release.
 
 The compact encoding exists because article distances are tiny. A full old table
 would cost another ~1.2 MB per ending; a diff is usually a few kilobytes because
@@ -468,6 +529,47 @@ spellings resolve to a differently spelled article (for example
 10,029 distinct endings: 10,021 verbatim Level 4 titles, six canonical Level 4
 targets, and two canonical Level 3 targets not already present in Level 4.
 
+### Polish
+
+Snapshot: plwiki **2026-12-01** (all four dumps MD5-verified).
+
+| Metric | Value |
+|---|---:|
+| Namespace-0 pages | 2,319,109 |
+| Articles (non-redirect nodes) | 1,716,349 |
+| Raw kept links | 105,724,233 |
+| Unique links after dedup | 105,509,472 |
+| Max out-degree | 4,062 |
+| Max in-degree | 630,143 |
+| Articles with no inlinks | 115,658 |
+| Isolated articles | 504 |
+| Graph build time | 68.7 s (8 threads) |
+
+| Metric | Value |
+|---|---:|
+| Endings | 9,391 |
+| Final database | 2.76 GB compressed, 16.12 GB uncompressed |
+| Mean compressed table | 0.294 MB |
+| Compression ratio | 5.84 : 1 |
+| Table max-distance histogram | 0: 5 · 5: 107 · 6: 6,921 · 7: 2,325 · 8: 31 · 9: 2 |
+| Mean distance over endings | 3.189 |
+| Reachable / unreachable | 1,715,699 / 650 |
+| Per-table BFS time | about 1.0 s mean |
+
+Five endings have no inlinks in this snapshot (`Grupy i gromady galaktyk`,
+`Klasyczna metoda najmniejszych kwadratów`, `Podaż i popyt`, `Poemat epicki`,
+`Twierdzenie Euklidesa`), so their own tables reach only the ending itself.
+The graph-wide reachable set is still 1,715,699 articles; the manifest uses the
+minimum unreachable count (650) rather than averaging per-table reach. Random
+runs exclude those five destinations because no other article can reach them.
+
+The Polish set is the 9,404-line vital-equivalent list in
+`endings/vital_pl.txt`; redirect resolution leaves 9,391 unique graph articles.
+`endings/vital_pl_map.tsv` has 9,403 English↔Polish concept rows (12 Polish
+articles are shared by more than one concept), and `concepts.json.gz` matches all
+9,403. Across the matched concepts the mean distance is +0.139 clicks longer in
+Polish.
+
 ## Validation
 
 - `scripts/verify_files.py` can decompress every table and check its header, payload
@@ -494,8 +596,10 @@ pipeline because the API is rate-limited and live pages drift.
 - **The graph is a snapshot.** Articles edited after 2026-12-01 may differ today.
 - **`255` means unreachable in this snapshot**, not impossible forever.
 - **Not every possible ending is precomputed.** A full all-pairs matrix is
-  quadratic. `wtb gen` adds any other enwiki ending in seconds; the site's
-  on-demand workflow runs the same command and publishes the result.
+  quadratic. `wtb gen` adds any other English ending in seconds; the site's
+  on-demand workflow runs the same command and publishes the result. The Polish
+  release ships its 9,391 precomputed endings only; Polish on-demand is disabled
+  for now.
 
 More in [`docs/FAQ.md`](docs/FAQ.md), [`docs/ALGORITHM.md`](docs/ALGORITHM.md) and
 [`docs/USAGE.md`](docs/USAGE.md).
@@ -505,16 +609,22 @@ More in [`docs/FAQ.md`](docs/FAQ.md), [`docs/ALGORITHM.md`](docs/ALGORITHM.md) a
 ```
 src/                 C++20 graph builder, BFS generator, probe and index tools
 scripts/             download, build, generate, validate, Python reader, site data
+scripts/download_pl.sh  verified plwiki dump downloader
+scripts/build_wiki.sh   full Polish pipeline (graph, endings, shards, concepts)
+scripts/make_concepts.py EN↔PL per-concept mean-distance file
+scripts/publish_wiki.sh idempotent Polish publisher; manifest last
 scripts/ondemand_*   queue, worker, publisher, and request parser
 ondemand             control script for the local systemd worker
-endings/             vital-article lists and resolution notes
-graph/               generated graph binaries (ignored)
-index/               finalized ending manifest and metadata
+endings/             vital-article lists, EN↔PL map and resolution notes
+graph/               generated English graph binaries (ignored)
+index/               finalized English ending manifest and metadata
 docs/                format/algorithm/usage docs + published static site
-web/                 source for the browser probe
-site_data/           generated browser shards (ignored)
+web/                 source for the browser probe (both wikis)
+site_data/           generated English browser shards (ignored)
+dumps-pl/            verified Polish dumps (ignored)
+pl/                  Polish graph, tables, shards and stable manifest (ignored)
 cards/               Hugging Face dataset and Space cards
-diffs/               compact cross-snapshot distance diffs (ignored)
+diffs/               compact English cross-snapshot distance diffs (ignored)
 archive/             previous graph/tables kept locally (ignored)
 ```
 
@@ -531,10 +641,10 @@ archive/             previous graph/tables kept locally (ignored)
 
 ```bibtex
 @misc{wikipedia_speedrun_tablebases_2026,
-  title  = {Wikipedia Speedrun Tablebases: exact click distances for 10,029 endings},
+  title  = {Wikipedia Speedrun Tablebases: exact click distances for English and Polish Wikipedia},
   author = {micpilar},
   year   = {2026},
-  note   = {English Wikipedia 2026-12-01 dump; built with DeepSeek V4.1 Flash in OpenCode},
+  note   = {English and Polish Wikipedia 2026-12-01 dumps; built with DeepSeek V4.1 Flash in OpenCode},
   url    = {https://github.com/micpilar/wikipedia-speedrun-tablebases}
 }
 ```

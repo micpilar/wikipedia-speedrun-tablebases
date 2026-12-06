@@ -2,6 +2,7 @@
 license: cc-by-sa-4.0
 language:
 - en
+- pl
 tags:
 - wikipedia
 - speedrun
@@ -14,42 +15,52 @@ pretty_name: Wikipedia Speedrun Tablebases (2026-12-01)
 
 # Wikipedia Speedrun Tablebases
 
-**Exact click distances from every English Wikipedia article to 10,029 endings.**
+**Exact click distances from every English and Polish Wikipedia article to a
+curated ending.**
 
 This dataset contains the complete reverse-BFS distance map for each ending in the
 curated Level 3 + Level 4 [vital-article](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles)
-sets, built from the **2026-12-01** English Wikipedia SQL dumps.  For every article
-and every ending it stores the minimum number of internal links that must be clicked
-to reach that ending — one byte per article, not a heuristic.
+sets, built from the **2026-12-01** SQL dumps of English and Polish Wikipedia.
+For every article and every ending it stores the minimum number of internal links
+that must be clicked to reach that ending — one byte per article, not a heuristic.
 
-This release is **English Wikipedia only**. Other language editions and MediaWiki
-projects would need their own graph build and separate tables.
+The same static probe serves both wikis with an **EN / PL** switch and a
+**Languages** view that compares graph statistics and per-concept mean distances.
 
-- **7,272,843** article nodes
-- **717,825,622** unique directed links
-- **10,029** precomputed endings
-- **12.47 GB** compressed tables (72.94 GB of `uint8` distances in memory)
-- Mean distance **3.053** clicks; observed maximum **6**
-- **7,270,652** articles can reach every ending; **2,191** cannot
+| | English | Polish |
+|---|---:|---:|
+| Article nodes | **7,272,843** | **1,716,349** |
+| Unique directed links | **717,825,622** | **105,509,472** |
+| Precomputed endings | **10,029** | **9,391** |
+| Compressed tables | **12.47 GB** | **2.76 GB** |
+| Uncompressed `uint8` distances | **72.94 GB** | **16.12 GB** |
+| Mean distance | **3.053** clicks | **3.189** clicks |
+| Observed maximum | **6** clicks | **9** clicks |
+| Reachable / unreachable | **7,270,652 / 2,191** | **1,715,699 / 650** |
 
 | | |
 |---|---|
-| Snapshot | English Wikipedia, 2026-12-01 |
-| Source dumps | `page`, `redirect`, `linktarget`, `pagelinks` (MD5-verified) |
+| Snapshots | English and Polish Wikipedia, 2026-12-01 |
+| Source dumps | `page`, `redirect`, `linktarget`, `pagelinks` (MD5-verified, both wikis) |
 | Code | [github.com/micpilar/wikipedia-speedrun-tablebases](https://github.com/micpilar/wikipedia-speedrun-tablebases) |
 | Live probe | [micpilar.github.io/wikipedia-speedrun-tablebases](https://micpilar.github.io/wikipedia-speedrun-tablebases/) |
 | Static mirror | [huggingface.co/spaces/micpilar/wikipedia-speedrun-probe](https://huggingface.co/spaces/micpilar/wikipedia-speedrun-probe) |
 | Format spec | [docs/FORMAT.md](https://github.com/micpilar/wikipedia-speedrun-tablebases/blob/main/docs/FORMAT.md) |
 
-The browser probe runs entirely client-side: it fetches one ~1.2 MB table, decompresses
-it with zstd in JavaScript, and reconstructs the shortest path by walking
-the forward link graph.  No query server is involved.  Any other English Wikipedia
-article can be requested from the site: the local worker (or the GitHub Actions
-fallback) runs the same reverse BFS, uploads the new table under `ondemand/`, and
-the page picks it up
-automatically.  The same site can compare
-the current snapshot with the previous one: `compare.json.gz` carries the summary,
-and one small `.wdx` file per ending carries the exact per-article distance changes.
+The browser probe runs entirely client-side: it fetches one table (about 1.2 MB
+for English, 0.3 MB for Polish), decompresses it with zstd in JavaScript, and
+reconstructs the shortest path by walking the forward link graph. No query server
+is involved. Any other **English** Wikipedia article can be requested from the
+site: the local worker (or the GitHub Actions fallback) runs the same reverse BFS,
+uploads the new table under `ondemand/`, and the page picks it up automatically.
+The Polish release ships its precomputed endings only; Polish on-demand is disabled
+for now.
+
+The English site can compare the current snapshot with the previous one:
+`compare.json.gz` carries the summary, and one small `.wdx` file per ending carries
+the exact per-article distance changes. Polish has one published snapshot, so the
+Compare view and diff-only controls are hidden under `?wiki=pl`; the Languages view
+is the cross-wiki comparison for this release.
 
 ## Files
 
@@ -95,11 +106,25 @@ index/
   endings.tsv         one row per table: target_idx, page_id, title, maxima, bytes
   metadata.jsonl      one JSON object per table
   summary.json        aggregate totals
+
+pl/
+  graph/              same binary layout as the English graph
+  endings-20261201/   Polish .wtd tables and per-ending JSON
+  site-20261201/
+    manifest.json     Polish totals, histogram, wiki metadata
+    endings.json.gz   the 9,391-row Polish ending manifest
+    concepts.json.gz  9,403 matched EN↔PL concepts with mean distances
+    unreachable.json.gz
+    titles/ pageids/ forward/
+  manifest.json       stable pointer to the Polish release directories
 ```
 
-The previous release remains under `site/`, `endings/` and `diffs/` for
+The previous English release remains under `site/`, `endings/` and `diffs/` for
 rollback. The stable `site/manifest.json` names the current directories, so
-always follow its `data_base`, `endings_base` and `diffs_base` fields.
+always follow its `data_base`, `endings_base` and `diffs_base` fields. The Polish
+stable pointer is `pl/manifest.json`; it is uploaded last and names
+`pl/site-20261201` and `pl/endings-20261201`. Polish has one snapshot, so no
+`pl/diffs-20261201` is published yet.
 
 `<target_idx>` is the title-sorted node id of the ending.  A `.wtd` file for
 `target_idx = 4624112` lives at `endings-20261201/f0/4624112.wtd`.
@@ -110,23 +135,32 @@ always follow its `data_base`, `endings_base` and `diffs_base` fields.
 git clone https://github.com/micpilar/wikipedia-speedrun-tablebases
 cd wikipedia-speedrun-tablebases
 
-# current release (~20 GB) into an ignored folder
+# current release (~24 GB) into an ignored folder
 hf download micpilar/wikipedia-speedrun-tablebases \
   --repo-type dataset \
   --include "graph/*" --include "endings-20261201/*" \
   --include "site-20261201/*" --include "diffs-20261201/*" \
   --include "index/*" --include "ondemand/*" --include "dumps/*" \
-  --include "site/manifest.json" \
+  --include "pl/*" --include "site/manifest.json" \
   --local-dir wtb-data
 ```
 
-To fetch only the graph plus one ending instead (about 6.3 GB):
+To fetch only the English graph plus one ending instead (about 6.3 GB):
 
 ```sh
 hf download micpilar/wikipedia-speedrun-tablebases \
   --repo-type dataset \
   --include "graph/*" --include "endings-20261201/f0/4624112.*" \
   --include "index/endings.tsv" \
+  --local-dir wtb-data
+```
+
+The Polish graph and one table are about 0.9 GB:
+
+```sh
+hf download micpilar/wikipedia-speedrun-tablebases \
+  --repo-type dataset \
+  --include "pl/graph/*" --include "pl/endings-20261201/e3/1151459.*" \
   --local-dir wtb-data
 ```
 
@@ -161,9 +195,21 @@ tb.distance("Pizza")                    # 3
 [g.title(u) for u in tb.path("Pizza")]  # ['Pizza', '2010 United States tomato shortage', 'United States', 'Moon']
 ```
 
-Distances are `0` for the ending itself, `1–6` for reachable articles, and `255`
-for articles with no path in this snapshot.  Layer `0` is the ending; layer `1`
-is every article that links directly to it; layer `255` is unreachable.
+Polish:
+
+```sh
+python3 scripts/tablebase.py --graph wtb-data/pl/graph \
+        --endings wtb-data/pl/endings-20261201 --end Perm --start Polska
+# path from Polska to Perm: 2 clicks
+#   0  Polska
+#   1  Góry Stołowe
+#   2  Perm
+```
+
+Distances are `0` for the ending itself, `1–N` for reachable articles (up to 6
+in English, 9 in Polish), and `255` for articles with no path in this snapshot.
+Layer `0` is the ending; layer `1` is every article that links directly to it;
+layer `255` is unreachable.
 
 ## What counts as a click
 
@@ -179,14 +225,23 @@ is every article that links directly to it; layer `255` is unreachable.
 
 ## Default ending set
 
-The 10,029 endings are the resolved union of Wikipedia's
+The **10,029 English** endings are the resolved union of Wikipedia's
 [Level 3](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/3) and
 [Level 4](https://en.wikipedia.org/wiki/Wikipedia:Vital_articles/Level/4) vital
-articles.  Level 3 alone produced 1,003 tables (1.23 GB); Level 4 added the rest.
+articles. Level 3 alone produced 1,003 tables (1.23 GB); Level 4 added the rest.
 Source lists and resolution notes are in `endings/`.
 
-Any article can be an ending.  The code's `wtb gen` command resolves the title,
-runs a reverse BFS, and writes a new `.wtd` in seconds.
+The **9,391 Polish** endings are the Polish equivalents of those vital articles
+(`endings/vital_pl.txt`, 9,404 source lines, redirects resolved). The EN↔PL
+mapping in `endings/vital_pl_map.tsv` has 9,403 concept rows; 12 Polish articles
+are shared by more than one English concept. `pl/site-20261201/concepts.json.gz`
+contains all 9,403 matched rows and their mean distances. Five Polish endings have
+no inlinks in this snapshot, so their own tables reach only the ending itself;
+random runs exclude them as destinations.
+
+Any article can be an ending. The code's `wtb gen` command resolves the title,
+runs a reverse BFS, and writes a new `.wtd` in seconds. The published English
+site's on-demand queue is open to everyone; Polish on-demand is not enabled yet.
 
 ## Verification
 
@@ -197,13 +252,16 @@ runs a reverse BFS, and writes a new `.wtd` in seconds.
   `dist[u] = 1 + min(dist[v])` over all out-links (`wtb probe --check`).
 - Random shortest paths were replayed against the live Wikipedia API, skipping
   pages edited after the snapshot (`scripts/validate.py`).
+- The Polish graph resolves 1,716,349 articles and 105,509,472 unique links;
+  all 9,391 tables mark 650 shared unreachable nodes. `Polska → Perm` replays
+  as 2 clicks, and `concepts.json.gz` matches all 9,403 mapped concepts.
 
 ## License and attribution
 
-The **code** is MIT-licensed.  The **data** is derived from English Wikipedia and is
-distributed under
+The **code** is MIT-licensed. The **data** is derived from English and Polish
+Wikipedia and is distributed under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), the license of the
-Wikipedia text from which the link graph is derived.  Wikipedia is a trademark of
+Wikipedia text from which the link graphs are derived. Wikipedia is a trademark of
 the Wikimedia Foundation; this project is not affiliated with or endorsed by it.
 
 Built by **DeepSeek V4.1 Flash** running in **OpenCode**, from a specification and
@@ -211,10 +269,10 @@ review by [@micpilar](https://github.com/micpilar).
 
 ```bibtex
 @misc{wikipedia_speedrun_tablebases_2026,
-  title  = {Wikipedia Speedrun Tablebases: exact click distances for 10,029 endings},
+  title  = {Wikipedia Speedrun Tablebases: exact click distances for English and Polish Wikipedia},
   author = {micpilar},
   year   = {2026},
-  note   = {English Wikipedia 2026-12-01 dump; built with DeepSeek V4.1 Flash in OpenCode},
+  note   = {English and Polish Wikipedia 2026-12-01 dumps; built with DeepSeek V4.1 Flash in OpenCode},
   url    = {https://github.com/micpilar/wikipedia-speedrun-tablebases}
 }
 ```

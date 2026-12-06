@@ -23,8 +23,12 @@
   (() => {
     const q = new URLSearchParams(location.search);
     const local = location.protocol === 'file:' || ['localhost', '127.0.0.1', ''].includes(location.hostname);
+    const pl = q.get('wiki') === 'pl';
+    // The Polish data directory is versioned and only named by its manifest,
+    // so the stable preload shortcut is English-only (local PL is known).
+    if (pl && !local && !q.get('data')) return;
     const base = q.get('data') || (local
-      ? new URL('../site_data/', location.href).href
+      ? new URL(pl ? '../pl/site_data/' : '../site_data/', location.href).href
       : 'https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases/resolve/main/site');
     if (local && !q.get('data')) return;
     if (!local) {
@@ -96,11 +100,16 @@
     <a href="#/endings" data-view="endings">Endings</a>
     <a href="#/layers" data-view="layers">Layers</a>
     <a href="#/random" data-view="random">Random</a>
+    <a href="#/languages" data-view="languages">Languages</a>
     <a href="#/compare" data-view="compare">Compare</a>
     <a href="#/about" data-view="about">About</a>
   </nav>
   <div class="header-actions">
-    <span class="snapshot-pill" title="English Wikipedia dump date"><i></i><span id="snapshot-label">latest</span></span>
+    <span class="wiki-switch" role="group" aria-label="Wiki language">
+      <button class="wiki-btn" type="button" data-wiki="en" aria-pressed="true">EN</button>
+      <button class="wiki-btn" type="button" data-wiki="pl" aria-pressed="false">PL</button>
+    </span>
+    <span class="snapshot-pill" title="Wikipedia dump date"><i></i><span id="snapshot-label">latest</span></span>
     <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle theme"></button>
     <a class="icon-btn" href="https://github.com/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener" aria-label="GitHub repository" title="GitHub">
       <svg><use href="#i-github"/></svg>
@@ -118,7 +127,7 @@
       <div class="hero-copy">
         <div class="eyebrow"><span class="eyebrow-dot"></span> The Wikipedia link graph, solved backwards</div>
         <h1>How many clicks<br><em>from here to there?</em></h1>
-        <p class="hero-lede">Every article. Every ending. The shortest number of clicks, precomputed from the <span data-snapshot>latest</span> English Wikipedia dump. No guessing, no search — just the exact distance and a shortest path.</p>
+        <p class="hero-lede">Every article. Every ending. The shortest number of clicks, precomputed from the <span data-snapshot>latest</span> <span data-wiki-name>English Wikipedia</span> dump. No guessing, no search — just the exact distance and a shortest path.</p>
         <div class="stat-ticker" id="stat-ticker" aria-label="Database statistics"></div>
       </div>
       <div class="hero-art" aria-hidden="true">
@@ -148,7 +157,7 @@
           <input id="start-input" name="start" type="text" placeholder="Search any article" spellcheck="false" aria-autocomplete="list" aria-controls="start-menu" aria-expanded="false">
           <div class="combo-menu" id="start-menu" role="listbox"></div>
         </div>
-        <div class="field-hint" id="start-hint">Any Wikipedia article</div>
+        <div class="field-hint" id="start-hint">Any <span data-wiki-name>English Wikipedia</span> article</div>
       </div>
       <button class="swap-btn" id="swap-btn" type="button" title="Swap start and ending" aria-label="Swap start and ending">
         <svg><use href="#i-swap"/></svg>
@@ -157,10 +166,10 @@
         <label for="end-input">Ending article</label>
         <div class="combo">
           <svg class="field-icon"><use href="#i-target"/></svg>
-          <input id="end-input" name="end" type="text" placeholder="Search or request an ending" spellcheck="false" aria-autocomplete="list" aria-controls="end-menu" aria-expanded="false">
+          <input id="end-input" name="end" type="text" placeholder="Search an ending" spellcheck="false" aria-autocomplete="list" aria-controls="end-menu" aria-expanded="false">
           <div class="combo-menu" id="end-menu" role="listbox"></div>
         </div>
-        <div class="field-hint" id="end-hint">10,029 precomputed · type any article to compute it</div>
+        <div class="field-hint" id="end-hint"><span data-endings>10,029</span> precomputed · type any article to compute it</div>
       </div>
       <button class="primary-btn" id="probe-submit" type="submit">
         <span>Find shortest path</span>
@@ -177,12 +186,12 @@
         <div class="empty-graphic"><svg><use href="#i-grid"/></svg></div>
         <div>
           <h2>Pick a start and an ending.</h2>
-          <p>The tablebase knows the distance from all <span data-footer-articles>7,272,843</span> articles to every precomputed ending. A query takes a few seconds the first time and is instant afterwards. Other endings can be computed on demand.</p>
+          <p>The tablebase knows the distance from all <span data-footer-articles>7,272,843</span> articles to every precomputed ending. A query takes a few seconds the first time and is instant afterwards. <span data-ondemand-note>Other endings can be computed on demand.</span></p>
         </div>
         <div class="empty-facts">
           <div><strong>0.5 MB</strong><span>ending index</span></div>
           <div><strong>1.2 MB</strong><span>one distance table</span></div>
-          <div><strong>≤ 6</strong><span>clicks in this snapshot</span></div>
+          <div><strong>≤ <span data-max-distance>6</span></strong><span>clicks in this snapshot</span></div>
         </div>
       </div>
     </div>
@@ -193,7 +202,7 @@
     <div class="page-head">
       <div>
         <div class="eyebrow"><span class="eyebrow-dot"></span> The target list</div>
-        <h1>10,029 endings,<br><em>already solved.</em></h1>
+        <h1><span data-endings>10,029</span> endings,<br><em>already solved.</em></h1>
         <p>Every table is a complete distance map: one byte per article, from every corner of Wikipedia to the ending. Browse the set, sort by difficulty, or send an ending straight to the probe.</p>
       </div>
       <div class="page-head-stats" id="endings-head-stats"></div>
@@ -289,7 +298,7 @@
           <button class="primary-btn" type="button" data-random="again">Generate article <svg><use href="#i-arrow"/></svg></button>
         </div>
       </div>
-      <p class="random-note" id="random-note">Uniformly sampled from the 7,270,652 articles that can reach every precomputed ending. The 2,191 analyzed articles with no path are excluded.</p>
+      <p class="random-note" id="random-note">Uniformly sampled from the <span data-reachable>7,270,652</span> articles that can reach every precomputed ending. The <span data-unreachable>2,191</span> analyzed articles with no path are excluded.</p>
     </div>
   </section>
 
@@ -322,6 +331,45 @@
     </div>
   </section>
 
+  <!-- ============================== LANGUAGES ============================== -->
+  <section class="view" id="view-languages" hidden>
+    <div class="page-head">
+      <div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span> Two languages, one method</div>
+        <h1>English vs Polish,<br><em>click by click.</em></h1>
+        <p>Both tablebases run the same reverse BFS over their own Wikipedia link graph. This view compares the graph statistics and the mean distance to the same vital concepts in English and Polish.</p>
+      </div>
+      <div class="page-head-stats" id="languages-head-stats"></div>
+    </div>
+
+    <div class="panel" id="languages-summary"></div>
+
+    <div class="panel table-panel" style="margin-top:18px">
+      <div class="table-toolbar">
+        <div class="field" style="flex:1;min-width:220px">
+          <label for="languages-search">Find a concept</label>
+          <input id="languages-search" type="search" placeholder="Search English or Polish title…" spellcheck="false">
+        </div>
+        <select id="languages-sort" aria-label="Sort concepts">
+          <option value="en">English title</option>
+          <option value="pl">Polish title</option>
+          <option value="delta-asc">Polish closer first</option>
+          <option value="delta-desc">English closer first</option>
+          <option value="en-mean">English mean distance</option>
+          <option value="pl-mean">Polish mean distance</option>
+        </select>
+        <span class="table-count" id="languages-count"></span>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table" id="languages-table">
+          <thead><tr><th>English concept</th><th class="num">Mean</th><th>Polish concept</th><th class="num">Mean</th><th class="num">PL − EN</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="table-toolbar" id="languages-pagination"></div>
+    </div>
+  </section>
+
   <!-- ============================== ABOUT ============================== -->
   <section class="view" id="view-about" hidden>
     <div class="page-head">
@@ -336,7 +384,7 @@
     <div class="about-grid">
       <article class="panel about-card wide">
         <div class="card-kicker"><svg><use href="#i-globe"/></svg> The snapshot</div>
-        <h2>English Wikipedia, <span data-snapshot>latest</span></h2>
+        <h2><span data-wiki-name>English Wikipedia</span>, <span data-snapshot>latest</span></h2>
         <p>The graph is built from the official Wikimedia SQL dumps — <code>page</code>, <code>redirect</code>, <code>linktarget</code> and <code>pagelinks</code> — not by scraping rendered pages. That makes the build reproducible and lets us keep every internal link, including those generated by templates and navigation boxes.</p>
         <div class="stat-grid" id="about-stats"></div>
       </article>
@@ -359,15 +407,15 @@
       <article class="panel about-card">
         <div class="card-kicker"><svg><use href="#i-layers"/></svg> The shape of Wikipedia</div>
         <h2>Everything is close</h2>
-        <p>The link graph is dense and hub-dominated. Across all 10,029 endings the largest observed distance is <strong>6 clicks</strong>; the average distance from a random article to a random ending is about <strong data-mean-distance>3.05</strong>. Even the deepest endings are only 6 clicks from their farthest article.</p>
-        <p>Every ending shares the same reachable core: 7,270,652 articles can reach it, 2,191 cannot. The distances differ; the reachable set does not. That is a property of this snapshot, not a bug.</p>
+        <p>The link graph is dense and hub-dominated. Across all <span data-endings>10,029</span> endings the largest observed distance is <strong><span data-max-distance>6</span> clicks</strong>; the average distance from a random article to a random ending is about <strong data-mean-distance>3.05</strong>.</p>
+        <p>Most articles can reach every ending: <span data-reachable>7,270,652</span> can, while <span data-unreachable>2,191</span> cannot. The distances differ; the reachable set is almost entirely shared. That is a property of this snapshot, not a bug.</p>
         <div class="hist" id="about-hist"></div>
       </article>
 
       <article class="panel about-card wide">
         <div class="card-kicker"><svg><use href="#i-code"/></svg> Reproduce it</div>
         <h2>From dumps to tablebases</h2>
-        <p>The full pipeline is open source. It needs about 11 GB of dumps, 6.2 GB of graph binaries, and roughly 12.5 GB for the complete ending set. On an 8-thread laptop the graph build takes about 12 minutes and a table takes about 8 seconds (5–20 s across the set).</p>
+        <p>The full pipeline is open source. The English build needs about 11 GB of dumps, 6.2 GB of graph binaries and roughly 12.5 GB for the complete ending set. The Polish build is smaller: about 1 GB of dumps and 3 GB of tables. On an 8-thread laptop the English graph takes about 12 minutes and a table about 8 seconds; the Polish graph takes about 75 seconds and a table under a second.</p>
         <pre class="code-block"><code><span class="c"># 1. download and verify the Wikimedia dumps</span>
 scripts/download.sh
 
@@ -382,7 +430,7 @@ scripts/generate.sh endings/vital4.txt
 ./wtb probe --end "Wheat" --start "Bread"
 ./wtb probe --end "Wheat" --layer 1 --limit 20
 ./wtb probe --end "Wheat" --check</code></pre>
-        <p class="small-note">The Python reader has no third-party dependencies: <code>python3 scripts/tablebase.py --end Wheat --counts</code>. The full dataset is on <a href="https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener">Hugging Face</a>; the code is on <a href="https://github.com/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener">GitHub</a>.</p>
+        <p class="small-note">Polish: <code>scripts/download_pl.sh</code> then <code>scripts/build_wiki.sh</code> builds <code>pl/graph</code>, <code>pl/endings</code> and <code>pl/site_data</code> from the 2026-12-01 plwiki dumps. The Python reader has no third-party dependencies: <code>python3 scripts/tablebase.py --end Wheat --counts</code>. The full dataset is on <a href="https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener">Hugging Face</a>; the code is on <a href="https://github.com/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener">GitHub</a>.</p>
       </article>
 
       <article class="panel about-card">
@@ -401,7 +449,7 @@ scripts/generate.sh endings/vital4.txt
         <div class="card-kicker"><svg><use href="#i-spark"/></svg> Built with</div>
         <h2>DeepSeek V4.1 Flash <span>in OpenCode</span></h2>
         <p>The code, analysis, documentation and this site were produced by <strong>DeepSeek V4.1 Flash</strong> running in <strong>OpenCode</strong>, from a specification and review by <a href="https://github.com/micpilar" target="_blank" rel="noopener">@micpilar</a>.</p>
-        <p>Data derived from English Wikipedia, licensed <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>. Code licensed MIT. This site is not affiliated with the Wikimedia Foundation.</p>
+        <p>Data derived from <span data-wiki-name>English Wikipedia</span>, licensed <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a>. Code licensed MIT. This site is not affiliated with the Wikimedia Foundation.</p>
         <div class="attribution-links">
           <a href="https://github.com/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener"><svg><use href="#i-github"/></svg> Source</a>
           <a href="https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener"><svg><use href="#i-hf"/></svg> Dataset</a>
@@ -422,6 +470,7 @@ scripts/generate.sh endings/vital4.txt
       <a href="#/endings">Endings</a>
       <a href="#/layers">Layers</a>
       <a href="#/random">Random</a>
+      <a href="#/languages">Languages</a>
       <a href="#/compare">Compare</a>
       <a href="#/about">About</a>
       <a href="https://github.com/micpilar/wikipedia-speedrun-tablebases" target="_blank" rel="noopener">GitHub</a>

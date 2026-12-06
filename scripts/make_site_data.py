@@ -552,7 +552,12 @@ def main(argv=None) -> int:
 
     rows = normalize_endings(endings["rows"])
     compressed = sum(r["b"] for r in rows)
-    reachable = sum(r["n"] for r in rows) // len(rows)
+    # Every table marks the same nodes as unable to reach any ending.  A few
+    # endings can have no inlinks (so their own table reaches only itself);
+    # averaging the per-table reach would undercount the graph's reachable
+    # set, so take the smallest unreachable count instead.
+    unreachable = min(int(r["u"]) for r in rows)
+    reachable = int(titles.n) - unreachable
     weighted_num = sum(r["m"] * r["n"] for r in rows)
     weighted_den = sum(r["n"] for r in rows)
     hist = {}
@@ -589,7 +594,7 @@ def main(argv=None) -> int:
         "max_distance_histogram": hist,
         "mean_distance": mean_distance,
         "reachable": reachable,
-        "unreachable": int(rows[0]["u"]),
+        "unreachable": unreachable,
         "top_in_degree": top_in_degree(args.graph, titles),
         "top_layer1": [
             {"title": r["t"], "idx": r["i"], "layer1": r["l1"], "mean": r["m"]}
