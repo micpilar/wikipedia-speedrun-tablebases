@@ -160,6 +160,8 @@ Publish the versioned directories and then the stable `pl/manifest.json` with
 `scripts/publish_wiki.sh` (`--all` also uploads `pl/graph`; `--dry-run` prints the
 file counts and sizes without uploading). The same script updates the shared
 multi-wiki app and both Hugging Face cards; `--no-app` skips those small uploads.
+The browser site only needs the tables and shards; `--all` also publishes
+`pl/graph` for the Python and C++ tools.
 
 For a monthly refresh that keeps the previous snapshot available for comparison:
 
