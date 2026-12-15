@@ -239,15 +239,32 @@ def wait_for(url: str, needle: str, attempts: int = 30, delay: int = 10) -> str:
     raise SystemExit(f'error: {url} did not contain {needle!r} ({last})')
 
 
+def wait_for_hash(url: str, expected: str, attempts: int = 30, delay: int = 10) -> str:
+    last = ''
+    for i in range(attempts):
+        try:
+            text = get(url)
+            last = f'{len(text)} bytes'
+            if hashlib.sha256(text.encode()).hexdigest() == expected:
+                return text
+        except Exception as exc:  # noqa: BLE001 - deployment may still be running
+            last = str(exc)
+        if i + 1 < attempts:
+            print(f'   waiting for {url} to match web/app.js ({i + 1}/{attempts}): {last}')
+            time.sleep(delay)
+    raise SystemExit(f'error: {url} did not match web/app.js ({last})')
+
+
+local_hash = hashlib.sha256(Path('web/app.js').read_bytes()).hexdigest()
 app_texts = {}
 pool_texts = {}
 if check_pages:
-    app_texts['pages app.js'] = wait_for(f'{pages}/app.js', 'setProbeScope')
+    app_texts['pages app.js'] = wait_for_hash(f'{pages}/app.js', local_hash)
     wait_for(f'{pages}/', 'data-probe-scope')
     pool_texts['pages'] = wait_for(f'{pages}/shared-titles.json', '"titles"')
     print('pages:  app.js and index.html expose the probe scope control')
 if check_mirror:
-    app_texts['mirror app.js'] = wait_for(f'{mirror}/app.js', 'setProbeScope')
+    app_texts['mirror app.js'] = wait_for_hash(f'{mirror}/app.js', local_hash)
     wait_for(f'{mirror}/', 'data-probe-scope')
     pool_texts['mirror'] = wait_for(f'{mirror}/shared-titles.json', '"titles"')
     print('mirror: app.js and index.html expose the probe scope control')
@@ -266,11 +283,8 @@ for label, url in [
     except Exception as exc:  # noqa: BLE001
         raise SystemExit(f'error: {label}: {exc}')
 
-# The live app must be byte-identical to web/app.js, not just contain a marker.
-local_hash = hashlib.sha256(Path('web/app.js').read_bytes()).hexdigest()
-for name, text in app_texts.items():
-    if hashlib.sha256(text.encode()).hexdigest() != local_hash:
-        raise SystemExit(f'error: {name} is not the local web/app.js')
+# wait_for_hash already proved the byte-identical file; keep the marker check
+# below for the request wiring.
 print('live app.js matches web/app.js')
 
 # A compact marker that the live app still contains the on-demand request path.
