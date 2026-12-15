@@ -23,7 +23,6 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 const nf = new Intl.NumberFormat('en-US');
 const fmt = (n) => nf.format(n);
-let collator = new Intl.Collator('en');
 const compact = (n) => {
   if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + 'B';
   if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M';
@@ -33,8 +32,8 @@ const compact = (n) => {
 const bytes = (b) => (b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB');
 const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const wikiUrl = (title) =>
-  (state.wikiUrl || WIKI_DEF.url) +
+const wikiUrl = (title, ctx = state.ctx) =>
+  (ctx.url || ctx.def.url) +
   encodeURIComponent(title.replace(/ /g, '_')).replace(/%2F/g, '/');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pad = (n, w) => String(n).padStart(w, '0');
@@ -55,6 +54,7 @@ const WIKI_DEFS = {
   en: {
     label: 'EN',
     name: 'English Wikipedia',
+    short: 'English',
     url: 'https://en.wikipedia.org/wiki/',
     manifest: 'site',
     ondemand: true,
@@ -62,18 +62,18 @@ const WIKI_DEFS = {
   pl: {
     label: 'PL',
     name: 'Polish Wikipedia',
+    short: 'Polish',
     url: 'https://pl.wikipedia.org/wiki/',
     manifest: 'pl',
-    ondemand: false,
+    ondemand: true,
   },
 };
 const WIKI_ID = qsp.get('wiki') === 'pl' ? 'pl' : 'en';
 const WIKI_DEF = WIKI_DEFS[WIKI_ID];
 const LOCAL = location.protocol === 'file:' || ['localhost', '127.0.0.1', ''].includes(location.hostname);
 const HF_DATASET = 'https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases/resolve/main';
-const trimSlash = (s) => s.replace(/\/+$/, '');
+const trimSlash = (s) => String(s || '').replace(/\/+$/, '');
 const dataOverride = qsp.get('data');
-const datasetOverride = qsp.get('dataset');
 const endingsOverride = qsp.get('endings');
 const diffsOverride = qsp.get('diffs');
 const wikiBase = (id) => LOCAL
@@ -85,68 +85,104 @@ const wikiEndingsBase = (id) => LOCAL
 const wikiDiffsBase = (id) => LOCAL
   ? new URL(id === 'pl' ? '../pl/diffs/' : '../diffs/', location.href).href
   : `${HF_DATASET}/${id === 'pl' ? 'pl/' : ''}diffs`;
-const SITE_BASE = trimSlash(dataOverride || wikiBase(WIKI_ID));
-const DATASET_BASE = trimSlash(
-  datasetOverride || (LOCAL ? new URL('../', location.href).href : HF_DATASET)
-);
-// Shards, tables and diffs can live in versioned directories advertised by
-// the manifest, so a new snapshot upload never overwrites the live one.
-let DATA_BASE = SITE_BASE;
-let ENDINGS_BASE = trimSlash(endingsOverride || wikiEndingsBase(WIKI_ID));
-let DIFF_BASE = trimSlash(diffsOverride || wikiDiffsBase(WIKI_ID));
+const wikiOndemandBase = (id) => LOCAL
+  ? new URL(id === 'pl' ? '../pl/ondemand/' : '../ondemand/', location.href).href
+  : `${HF_DATASET}/${id === 'pl' ? 'pl/ondemand' : 'ondemand'}`;
 
-function applyManifestBases(manifest) {
-  if (!manifest) return;
-  if (!dataOverride && !LOCAL) DATA_BASE = trimSlash(manifest.data_base || DATA_BASE);
-  if (!endingsOverride && !LOCAL) ENDINGS_BASE = trimSlash(manifest.endings_base || ENDINGS_BASE);
-  if (!diffsOverride && !LOCAL) DIFF_BASE = trimSlash(manifest.diffs_base || DIFF_BASE);
+// Each wiki owns its indexes, caches and versioned bases.  The page's active
+// wiki uses state.ctx; a dual probe can read both contexts without swapping
+// globals or disturbing the header, ticker, or the other result.
+function makeWikiCtx(id) {
+  const def = WIKI_DEFS[id];
+  const siteBase = trimSlash(dataOverride && id === WIKI_ID ? dataOverride : wikiBase(id));
+  return {
+    id,
+    def,
+    name: def.name,
+    url: def.url,
+    language: id,
+    loaded: false,
+    manifest: null,
+    endings: [],
+    randomEndings: null,
+    endingMap: new Map(),
+    endingLower: new Map(),
+    ondemandRows: [],
+    ondemandMap: new Map(),
+    ondemandLower: new Map(),
+    ondemandIdx: new Set(),
+    ondemandLoaded: false,
+    ondemandPoll: 0,
+    titleIndex: null,
+    forwardIndex: null,
+    tb: new Map(),
+    titleChunks: new Map(),
+    pageidBuckets: new Map(),
+    forward: new Map(),
+    layerCache: new Map(),
+    opensearch: new Map(),
+    titlePending: new Map(),
+    forwardPending: new Map(),
+    tbPending: new Map(),
+    unreachable: null,
+    diffs: new Map(),
+    compare: null,
+    compareMap: new Map(),
+    compareScan: new Map(),
+    siteBase,
+    dataBase: siteBase,
+    endingsBase: trimSlash(endingsOverride && id === WIKI_ID ? endingsOverride : wikiEndingsBase(id)),
+    diffsBase: trimSlash(diffsOverride && id === WIKI_ID ? diffsOverride : wikiDiffsBase(id)),
+    ondemandBase: trimSlash(wikiOndemandBase(id)),
+    collator: new Intl.Collator(id === 'pl' ? 'pl' : 'en'),
+  };
 }
 
+const WIKI_CTX = { en: makeWikiCtx('en'), pl: makeWikiCtx('pl') };
 const state = {
+  ctx: WIKI_CTX[WIKI_ID],
   lastView: null,
-  manifest: null,
-  wikiId: WIKI_ID,
-  wikiName: WIKI_DEF.name,
-  wikiUrl: WIKI_DEF.url,
-  language: WIKI_ID,
   languages: null,
-  endings: [],
-  randomEndings: null,
-  endingMap: new Map(),
-  endingLower: new Map(),
-  ondemandRows: [],
-  ondemandMap: new Map(),
-  ondemandLower: new Map(),
-  ondemandIdx: new Set(),
-  ondemandLoaded: false,
-  ondemandPoll: 0,
-  titleIndex: null,
-  forwardIndex: null,
-  tb: new Map(),
-  titleChunks: new Map(),
-  pageidBuckets: new Map(),
-  forward: new Map(),
-  layerCache: new Map(),
-  opensearch: new Map(),
-  titlePending: new Map(),
-  forwardPending: new Map(),
-  tbPending: new Map(),
   tableWorker: undefined,
   tablePending: new Map(),
   tableSeq: 0,
-  start: null,
   current: null,
   probeSeq: 0,
+  probeScope: ['en', 'pl', 'both'].includes(qsp.get('scope')) ? qsp.get('scope') : 'both',
+  inputWikiHint: '',
+  lastProbeKey: '',
   routes: { view: 'probe', params: new URLSearchParams() },
   endingsView: { q: '', sort: 'title', page: 0 },
   layers: { end: null, layer: 1, page: 0, ids: null, titles: new Map(), filter: '' },
-  unreachable: null,
   random: { current: null, seq: 0 },
-  compare: null,
-  compareMap: new Map(),
-  diffs: new Map(),
-  compareScan: new Map(),
 };
+
+// The active views continue to use state.manifest, state.endings, etc.  These
+// accessors keep that code unchanged while the data lives in a wiki context.
+for (const key of [
+  'manifest', 'endings', 'randomEndings', 'endingMap', 'endingLower',
+  'ondemandRows', 'ondemandMap', 'ondemandLower', 'ondemandIdx',
+  'ondemandLoaded', 'ondemandPoll', 'titleIndex', 'forwardIndex', 'tb',
+  'titleChunks', 'pageidBuckets', 'forward', 'layerCache', 'opensearch',
+  'titlePending', 'forwardPending', 'tbPending', 'unreachable', 'diffs',
+  'compare', 'compareMap', 'compareScan', 'siteBase', 'dataBase',
+  'endingsBase', 'diffsBase', 'ondemandBase',
+]) {
+  Object.defineProperty(state, key, {
+    get() { return this.ctx[key]; },
+    set(value) { this.ctx[key] = value; },
+    enumerable: true,
+    configurable: true,
+  });
+}
+Object.defineProperties(state, {
+  wikiId: { get() { return this.ctx.id; } },
+  wikiName: { get() { return this.ctx.name; } },
+  wikiUrl: { get() { return this.ctx.url; } },
+  language: { get() { return this.ctx.language; } },
+});
+
+let collator = state.ctx.collator;
 
 const el = {
   progress: $('#progress'),
@@ -288,123 +324,162 @@ async function copyText(text) {
 }
 
 /* ------------------------------------------------------------------ data */
-async function loadCore() {
-  taskStart();
-  try {
-    const manifest = await fetchJSON(`${SITE_BASE}/manifest.json?t=${Date.now()}`);
-    state.manifest = manifest;
-    state.wikiId = manifest.wiki || WIKI_ID;
-    state.wikiName = manifest.wiki_name || WIKI_DEF.name;
-    state.wikiUrl = manifest.wiki_url || WIKI_DEF.url;
-    state.language = manifest.language || state.wikiId;
-    collator = new Intl.Collator(state.language === 'pl' ? 'pl' : 'en');
-    applyManifestBases(manifest);
-    const raw = await fetchBytes(`${DATA_BASE}/endings.json.gz`);
-    state.endings = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
-    for (const e of state.endings) {
-      e.l1 = Number(e.l1 ?? e.c?.[1] ?? 0);
-      e.tl = e.t.toLowerCase();
-      state.endingMap.set(e.t, e);
-      state.endingLower.set(e.t.toLowerCase(), e);
-    }
-    state.endings.sort((a, b) => collator.compare(a.t, b.t));
-    el.snapshot.textContent = manifest.snapshot;
-    document.title = `${state.wikiName} — ${manifest.snapshot} — WikiSpeed Tablebases`;
-    for (const node of $$('[data-snapshot]')) node.textContent = manifest.snapshot;
-    for (const node of $$('[data-wiki-name]')) node.textContent = state.wikiName;
-    const pill = el.snapshot.closest('.snapshot-pill');
-    if (pill) pill.title = `${state.wikiName} dump date`;
-    const desc = document.querySelector('meta[name="description"]');
-    if (desc) desc.setAttribute('content', `Probe precomputed shortest-path tablebases for the Wikipedia speedrun game. ${fmt(manifest.endings)} endings, ${fmt(manifest.articles)} articles, every click measured backwards from the ${manifest.snapshot} ${state.wikiName} dump.`);
-  } finally {
-    taskEnd();
+function applyManifestBases(ctx, manifest) {
+  if (!manifest) return;
+  const overridden = ctx.id === WIKI_ID;
+  if (!(overridden && dataOverride) && !LOCAL) {
+    ctx.dataBase = trimSlash(manifest.data_base || ctx.dataBase);
+  }
+  if (!(overridden && endingsOverride) && !LOCAL) {
+    ctx.endingsBase = trimSlash(manifest.endings_base || ctx.endingsBase);
+  }
+  if (!(overridden && diffsOverride) && !LOCAL) {
+    ctx.diffsBase = trimSlash(manifest.diffs_base || ctx.diffsBase);
   }
 }
 
-async function loadOndemand(force = false) {
-  if (!WIKI_DEF.ondemand) {
-    state.ondemandLoaded = true;
+async function loadWiki(ctx = state.ctx) {
+  if (ctx.loaded) return ctx;
+  if (ctx.loading) return ctx.loading;
+  ctx.loading = (async () => {
+    taskStart();
+    try {
+      const manifest = await fetchJSON(`${ctx.siteBase}/manifest.json?t=${Date.now()}`);
+      ctx.manifest = manifest;
+      ctx.name = manifest.wiki_name || ctx.def.name;
+      ctx.url = manifest.wiki_url || ctx.def.url;
+      ctx.language = manifest.language || ctx.id;
+      ctx.collator = new Intl.Collator(ctx.language === 'pl' ? 'pl' : 'en');
+      applyManifestBases(ctx, manifest);
+      const raw = await fetchBytes(`${ctx.dataBase}/endings.json.gz`);
+      ctx.endings = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
+      ctx.endingMap.clear();
+      ctx.endingLower.clear();
+      for (const e of ctx.endings) {
+        e.l1 = Number(e.l1 ?? e.c?.[1] ?? 0);
+        e.tl = e.t.toLowerCase();
+        ctx.endingMap.set(e.t, e);
+        ctx.endingLower.set(e.t.toLowerCase(), e);
+      }
+      ctx.endings.sort((a, b) => ctx.collator.compare(a.t, b.t));
+      ctx.loaded = true;
+      return ctx;
+    } finally {
+      taskEnd();
+    }
+  })();
+  try {
+    return await ctx.loading;
+  } finally {
+    ctx.loading = null;
+  }
+}
+
+async function loadCore() {
+  await loadWiki(state.ctx);
+  const manifest = state.manifest;
+  collator = state.ctx.collator;
+  el.snapshot.textContent = manifest.snapshot;
+  document.title = `${state.wikiName} — ${manifest.snapshot} — WikiSpeed Tablebases`;
+  for (const node of $$('[data-snapshot]')) node.textContent = manifest.snapshot;
+  for (const node of $$('[data-wiki-name]')) node.textContent = state.wikiName;
+  const pill = el.snapshot.closest('.snapshot-pill');
+  if (pill) pill.title = `${state.wikiName} dump date`;
+  const desc = document.querySelector('meta[name="description"]');
+  if (desc) desc.setAttribute('content', `Probe precomputed shortest-path tablebases for the Wikipedia speedrun game. ${fmt(manifest.endings)} endings, ${fmt(manifest.articles)} articles, every click measured backwards from the ${manifest.snapshot} ${state.wikiName} dump.`);
+}
+
+async function loadOndemand(ctx = state.ctx, force = false) {
+  if (!ctx.def.ondemand) {
+    ctx.ondemandLoaded = true;
     return;
   }
-  if (state.ondemandLoaded && !force) return;
-  try {
-    const index = await fetchJSON(`${DATASET_BASE}/ondemand/index.json?t=${Date.now()}`);
-    const list = Array.isArray(index.endings) ? index.endings : [];
-    const snap = Number(String(state.manifest?.snapshot || '').replace(/\D/g, ''));
-    state.ondemandRows = [];
-    state.ondemandMap.clear();
-    state.ondemandLower.clear();
-    state.ondemandIdx.clear();
-    for (const e of list) {
-      if (!e || !e.title || e.idx === undefined) continue;
-      if (snap && e.dump_date && Number(e.dump_date) !== snap) continue;
-      const row = {
-        t: e.title,
-        tl: String(e.title).toLowerCase(),
-        p: e.page_id,
-        i: Number(e.idx),
-        d: Number(e.max || 0),
-        l1: Number((Array.isArray(e.counts) && e.counts[1]) || 0),
-        c: Array.isArray(e.counts) ? e.counts : [],
-        bytes: Number(e.bytes || 0),
-        generated: e.generated_utc || '',
-        od: true,
-      };
-      const aliases = [e.requested_title, ...(Array.isArray(e.aliases) ? e.aliases : [])].filter(Boolean);
-      state.ondemandRows.push(row);
-      state.ondemandIdx.add(row.i);
-      state.ondemandMap.set(norm(row.t), row);
-      state.ondemandLower.set(row.t.toLowerCase(), row);
-      for (const alias of aliases) {
-        state.ondemandMap.set(norm(alias), row);
-        state.ondemandLower.set(String(alias).toLowerCase(), row);
+  if (ctx.ondemandLoaded && !force) return;
+  if (ctx.ondemandLoading) return ctx.ondemandLoading;
+  ctx.ondemandLoading = (async () => {
+    try {
+      const index = await fetchJSON(`${ctx.ondemandBase}/index.json?t=${Date.now()}`);
+      const list = Array.isArray(index.endings) ? index.endings : [];
+      const snap = Number(String(ctx.manifest?.snapshot || '').replace(/\D/g, ''));
+      ctx.ondemandRows = [];
+      ctx.ondemandMap.clear();
+      ctx.ondemandLower.clear();
+      ctx.ondemandIdx.clear();
+      for (const e of list) {
+        if (!e || !e.title || e.idx === undefined) continue;
+        if (snap && e.dump_date && Number(e.dump_date) !== snap) continue;
+        const row = {
+          t: e.title,
+          tl: String(e.title).toLowerCase(),
+          p: e.page_id,
+          i: Number(e.idx),
+          d: Number(e.max || 0),
+          l1: Number((Array.isArray(e.counts) && e.counts[1]) || 0),
+          c: Array.isArray(e.counts) ? e.counts : [],
+          bytes: Number(e.bytes || 0),
+          generated: e.generated_utc || '',
+          od: true,
+        };
+        const aliases = [e.requested_title, ...(Array.isArray(e.aliases) ? e.aliases : [])].filter(Boolean);
+        ctx.ondemandRows.push(row);
+        ctx.ondemandIdx.add(row.i);
+        ctx.ondemandMap.set(norm(row.t), row);
+        ctx.ondemandLower.set(row.t.toLowerCase(), row);
+        for (const alias of aliases) {
+          ctx.ondemandMap.set(norm(alias), row);
+          ctx.ondemandLower.set(String(alias).toLowerCase(), row);
+        }
       }
+      ctx.ondemandRows.sort((a, b) => ctx.collator.compare(a.t, b.t));
+    } catch (e) {
+      // No on-demand tables yet, or the host is offline.  The precomputed set
+      // still works, so this is not fatal.
+      ctx.ondemandRows = [];
+      ctx.ondemandMap.clear();
+      ctx.ondemandLower.clear();
+      ctx.ondemandIdx.clear();
+    } finally {
+      ctx.ondemandLoaded = true;
     }
-    state.ondemandRows.sort((a, b) => collator.compare(a.t, b.t));
-  } catch (e) {
-    // No on-demand tables yet, or the host is offline.  The precomputed set
-    // still works, so this is not fatal.
-    state.ondemandRows = [];
-    state.ondemandMap.clear();
-    state.ondemandLower.clear();
-    state.ondemandIdx.clear();
+  })();
+  try {
+    await ctx.ondemandLoading;
   } finally {
-    state.ondemandLoaded = true;
+    ctx.ondemandLoading = null;
   }
 }
-
-function findEnding(title) {
+function findEnding(title, ctx = state.ctx) {
   const t = norm(title);
   return (
-    state.endingMap.get(t) ||
-    state.endingLower.get(t.toLowerCase()) ||
-    state.ondemandMap.get(t) ||
-    state.ondemandLower.get(t.toLowerCase()) ||
+    ctx.endingMap.get(t) ||
+    ctx.endingLower.get(t.toLowerCase()) ||
+    ctx.ondemandMap.get(t) ||
+    ctx.ondemandLower.get(t.toLowerCase()) ||
     null
   );
 }
 
-async function getTitleIndex() {
-  if (state.titleIndex) return state.titleIndex;
-  state.titleIndex = await fetchJSON(`${DATA_BASE}/titles/index.json`);
-  return state.titleIndex;
+async function getTitleIndex(ctx = state.ctx) {
+  if (ctx.titleIndex) return ctx.titleIndex;
+  ctx.titleIndex = await fetchJSON(`${ctx.dataBase}/titles/index.json`);
+  return ctx.titleIndex;
 }
 
-function chunking() {
-  return state.manifest?.chunking || { title_chunks: 1024, pageid_buckets: 1024, forward_chunks: 8192 };
+function chunking(ctx = state.ctx) {
+  return ctx.manifest?.chunking || { title_chunks: 1024, pageid_buckets: 1024, forward_chunks: 8192 };
 }
 
-async function getTitleChunk(c) {
-  if (state.titleChunks.has(c)) {
-    const v = state.titleChunks.get(c);
-    state.titleChunks.delete(c);
-    state.titleChunks.set(c, v);
+async function getTitleChunk(c, ctx = state.ctx) {
+  if (ctx.titleChunks.has(c)) {
+    const v = ctx.titleChunks.get(c);
+    ctx.titleChunks.delete(c);
+    ctx.titleChunks.set(c, v);
     return v;
   }
-  if (state.titlePending.has(c)) return state.titlePending.get(c);
+  if (ctx.titlePending.has(c)) return ctx.titlePending.get(c);
   const p = (async () => {
-    const width = String(chunking().title_chunks - 1).length;
-    const raw = await fetchBytes(`${DATA_BASE}/titles/${pad(c, width)}.gz`);
+    const width = String(chunking(ctx).title_chunks - 1).length;
+    const raw = await fetchBytes(`${ctx.dataBase}/titles/${pad(c, width)}.gz`);
     const text = new TextDecoder().decode(await gunzip(raw));
     const byIdx = new Map();
     const byTitle = new Map();
@@ -417,19 +492,19 @@ async function getTitleChunk(c) {
       byTitle.set(title, idx);
     }
     const chunk = { byIdx, byTitle };
-    lru(state.titleChunks, c, chunk, 8);
+    lru(ctx.titleChunks, c, chunk, 8);
     return chunk;
   })();
-  state.titlePending.set(c, p);
+  ctx.titlePending.set(c, p);
   try {
     return await p;
   } finally {
-    state.titlePending.delete(c);
+    ctx.titlePending.delete(c);
   }
 }
 
-async function getTitles(ids) {
-  const index = await getTitleIndex();
+async function getTitles(ids, ctx = state.ctx) {
+  const index = await getTitleIndex(ctx);
   const groups = new Map();
   for (const id of ids) {
     const c = Math.floor(id / index.chunk_nodes);
@@ -437,53 +512,53 @@ async function getTitles(ids) {
     groups.get(c).push(id);
   }
   const chunks = new Map();
-  await Promise.all(Array.from(groups.keys()).map(async (c) => chunks.set(c, await getTitleChunk(c))));
+  await Promise.all(Array.from(groups.keys()).map(async (c) => chunks.set(c, await getTitleChunk(c, ctx))));
   return ids.map((id) => {
     const c = Math.floor(id / index.chunk_nodes);
     return chunks.get(c).byIdx.get(id) || `(node ${id})`;
   });
 }
 
-async function getUnreachable() {
-  if (state.unreachable) return state.unreachable;
-  const raw = await fetchBytes(`${DATA_BASE}/unreachable.json.gz`);
+async function getUnreachable(ctx = state.ctx) {
+  if (ctx.unreachable) return ctx.unreachable;
+  const raw = await fetchBytes(`${ctx.dataBase}/unreachable.json.gz`);
   const data = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
-  state.unreachable = { set: new Set(data.ids), count: data.count, source: data.source };
-  return state.unreachable;
+  ctx.unreachable = { set: new Set(data.ids), count: data.count, source: data.source };
+  return ctx.unreachable;
 }
 
-async function pickRandomAnalyzed() {
-  const un = await getUnreachable();
-  const n = state.manifest.articles;
+async function pickRandomAnalyzed(ctx = state.ctx) {
+  const un = await getUnreachable(ctx);
+  const n = ctx.manifest.articles;
   for (let tries = 0; tries < 1000; tries++) {
     const idx = Math.floor(Math.random() * n);
     if (un.set.has(idx)) continue;
-    const [title] = await getTitles([idx]);
+    const [title] = await getTitles([idx], ctx);
     return { idx, title };
   }
   throw new Error('Could not find a reachable article.');
 }
 
-async function getPageidBucket(b) {
-  if (state.pageidBuckets.has(b)) {
-    const v = state.pageidBuckets.get(b);
-    state.pageidBuckets.delete(b);
-    state.pageidBuckets.set(b, v);
+async function getPageidBucket(b, ctx = state.ctx) {
+  if (ctx.pageidBuckets.has(b)) {
+    const v = ctx.pageidBuckets.get(b);
+    ctx.pageidBuckets.delete(b);
+    ctx.pageidBuckets.set(b, v);
     return v;
   }
-  const buckets = chunking().pageid_buckets;
+  const buckets = chunking(ctx).pageid_buckets;
   const name = buckets > 256 ? hex3(b) : hex2(b);
-  const raw = await fetchBytes(`${DATA_BASE}/pageids/${name}.gz`);
+  const raw = await fetchBytes(`${ctx.dataBase}/pageids/${name}.gz`);
   const buf = await gunzip(raw);
-  lru(state.pageidBuckets, b, buf, 8);
+  lru(ctx.pageidBuckets, b, buf, 8);
   return buf;
 }
 
-async function nodeForPageid(pid) {
+async function nodeForPageid(pid, ctx = state.ctx) {
   pid = pid >>> 0;
-  const buckets = chunking().pageid_buckets;
+  const buckets = chunking(ctx).pageid_buckets;
   const b = pid & (buckets - 1);
-  const buf = await getPageidBucket(b);
+  const buf = await getPageidBucket(b, ctx);
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const n = buf.byteLength >> 3;
   let lo = 0, hi = n;
@@ -503,9 +578,9 @@ function cmpBytes(a, b) {
   return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 }
 const enc = new TextEncoder();
-async function localTitleLookup(title) {
+async function localTitleLookup(title, ctx = state.ctx) {
   title = norm(title);
-  const index = await getTitleIndex();
+  const index = await getTitleIndex(ctx);
   const q = enc.encode(title);
   let c = 0;
   for (let i = 0; i < index.chunks.length; i++) {
@@ -513,20 +588,20 @@ async function localTitleLookup(title) {
     if (cmpBytes(first, q) <= 0) c = i;
     else break;
   }
-  let chunk = await getTitleChunk(c);
+  let chunk = await getTitleChunk(c, ctx);
   let idx = chunk.byTitle.get(title);
+  let actual = title;
   if (idx === undefined) {
     const lower = title.toLowerCase();
     for (const [t, i] of chunk.byTitle) {
-      if (t.toLowerCase() === lower) { idx = i; break; }
+      if (t.toLowerCase() === lower) { idx = i; actual = t; break; }
     }
   }
   if (idx === undefined) return null;
-  return { idx, title, pageid: null };
+  return { idx, title: actual, pageid: null };
 }
-
 /* ------------------------------------------------------------------ tablebase */
-function parseWtd(buf, expectedIdx) {
+function parseWtd(buf, expectedIdx, ctx = state.ctx) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
   if (magic !== 'WTD1') throw new Error('Bad table header');
@@ -542,7 +617,7 @@ function parseWtd(buf, expectedIdx) {
   for (let i = 0; i < 256; i++) counts[i] = dv.getUint32(40 + i * 4, true);
   if (version !== 1) throw new Error('Unsupported table version');
   if (target !== expectedIdx) throw new Error('Table target does not match the requested ending');
-  if (n !== state.manifest.articles) throw new Error('Table was built for a different graph');
+  if (n !== ctx.manifest.articles) throw new Error('Table was built for a different graph');
   const payload = buf.subarray(WTD_HEADER_SIZE, WTD_HEADER_SIZE + csize);
   if (payload.length !== csize) throw new Error('Truncated table payload');
   const dist = flags & 1 ? zstd(payload) : payload;
@@ -593,7 +668,7 @@ function tableWorker() {
   return worker;
 }
 
-async function loadTablebaseWorker(idx, url) {
+async function loadTablebaseWorker(idx, url, ctx = state.ctx) {
   const worker = tableWorker();
   if (!worker) return null;
   const id = ++state.tableSeq;
@@ -605,7 +680,7 @@ async function loadTablebaseWorker(idx, url) {
         id,
         url,
         expectedIdx: idx,
-        articles: state.manifest?.articles,
+        articles: ctx.manifest?.articles,
       });
     });
   } finally {
@@ -614,21 +689,21 @@ async function loadTablebaseWorker(idx, url) {
   }
 }
 
-async function loadTablebase(idx) {
-  if (state.tb.has(idx)) {
-    const v = state.tb.get(idx);
-    state.tb.delete(idx);
-    state.tb.set(idx, v);
+async function loadTablebase(idx, ctx = state.ctx) {
+  if (ctx.tb.has(idx)) {
+    const v = ctx.tb.get(idx);
+    ctx.tb.delete(idx);
+    ctx.tb.set(idx, v);
     return v;
   }
-  if (state.tbPending.has(idx)) return state.tbPending.get(idx);
+  if (ctx.tbPending.has(idx)) return ctx.tbPending.get(idx);
   const p = (async () => {
-    const path = state.ondemandIdx.has(idx)
-      ? `${DATASET_BASE}/ondemand/${idx}.wtd`
-      : `${ENDINGS_BASE}/${hex2(idx)}/${idx}.wtd`;
+    const path = ctx.ondemandIdx.has(idx)
+      ? `${ctx.ondemandBase}/${idx}.wtd`
+      : `${ctx.endingsBase}/${hex2(idx)}/${idx}.wtd`;
     let data = null;
     try {
-      data = await loadTablebaseWorker(idx, path);
+      data = await loadTablebaseWorker(idx, path, ctx);
     } catch (e) {
       // A broken or blocked worker must not break the probe.  Network errors
       // and bad tables are real failures and still propagate.
@@ -647,22 +722,22 @@ async function loadTablebase(idx) {
       };
     } else {
       const buf = await fetchBytes(path);
-      tb = parseWtd(buf, idx);
+      tb = parseWtd(buf, idx, ctx);
     }
-    lru(state.tb, idx, tb, 4);
+    lru(ctx.tb, idx, tb, 4);
     return tb;
   })();
-  state.tbPending.set(idx, p);
+  ctx.tbPending.set(idx, p);
   try {
     return await p;
   } finally {
-    state.tbPending.delete(idx);
+    ctx.tbPending.delete(idx);
   }
 }
 
 const WDX_HEADER_SIZE = 44;
 
-function parseWdx(buf, expectedIdx) {
+function parseWdx(buf, expectedIdx, ctx = state.ctx) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
   if (magic !== 'WTDX') throw new Error('Bad comparison header');
@@ -675,7 +750,7 @@ function parseWdx(buf, expectedIdx) {
   const csize = Number(dv.getBigUint64(36, true));
   if (version !== 1) throw new Error('Unsupported comparison version');
   if (target !== expectedIdx) throw new Error('Comparison target does not match the ending');
-  if (n !== state.manifest.articles) throw new Error('Comparison was built for a different graph');
+  if (n !== ctx.manifest.articles) throw new Error('Comparison was built for a different graph');
   const payload = buf.subarray(WDX_HEADER_SIZE, WDX_HEADER_SIZE + csize);
   if (payload.length !== csize) throw new Error('Truncated comparison payload');
   const delta = flags & 1 ? zstd(payload) : payload;
@@ -683,34 +758,34 @@ function parseWdx(buf, expectedIdx) {
   return { delta, oldTarget };
 }
 
-async function loadDiff(idx) {
-  if (state.diffs.has(idx)) {
-    const v = state.diffs.get(idx);
-    state.diffs.delete(idx);
-    state.diffs.set(idx, v);
+async function loadDiff(idx, ctx = state.ctx) {
+  if (ctx.diffs.has(idx)) {
+    const v = ctx.diffs.get(idx);
+    ctx.diffs.delete(idx);
+    ctx.diffs.set(idx, v);
     return v;
   }
-  const path = `${DIFF_BASE}/${hex2(idx)}/${idx}.wdx`;
+  const path = `${ctx.diffsBase}/${hex2(idx)}/${idx}.wdx`;
   const buf = await fetchBytes(path);
-  const diff = parseWdx(buf, idx);
-  lru(state.diffs, idx, diff, 6);
+  const diff = parseWdx(buf, idx, ctx);
+  lru(ctx.diffs, idx, diff, 6);
   return diff;
 }
 
-async function getCompareData() {
-  if (state.compare) return state.compare.missing ? null : state.compare;
-  if (!state.manifest?.compare || !state.manifest.compare_file) {
-    state.compare = { missing: true };
+async function getCompareData(ctx = state.ctx) {
+  if (ctx.compare) return ctx.compare.missing ? null : ctx.compare;
+  if (!ctx.manifest?.compare || !ctx.manifest.compare_file) {
+    ctx.compare = { missing: true };
     return null;
   }
   try {
-    const raw = await fetchBytes(`${DATA_BASE}/${state.manifest.compare_file}`);
+    const raw = await fetchBytes(`${ctx.dataBase}/${ctx.manifest.compare_file}`);
     const data = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
-    state.compare = data;
-    state.compareMap = new Map((data.rows || []).map((r) => [r.i, r]));
+    ctx.compare = data;
+    ctx.compareMap = new Map((data.rows || []).map((r) => [r.i, r]));
     return data;
   } catch (e) {
-    state.compare = { missing: true };
+    ctx.compare = { missing: true };
     return null;
   }
 }
@@ -742,22 +817,22 @@ function compareLabel(kind) {
   }[kind] || kind;
 }
 
-async function getForwardIndex() {
-  if (state.forwardIndex) return state.forwardIndex;
-  state.forwardIndex = await fetchJSON(`${DATA_BASE}/forward/index.json`);
-  return state.forwardIndex;
+async function getForwardIndex(ctx = state.ctx) {
+  if (ctx.forwardIndex) return ctx.forwardIndex;
+  ctx.forwardIndex = await fetchJSON(`${ctx.dataBase}/forward/index.json`);
+  return ctx.forwardIndex;
 }
 
-async function getForwardChunk(c) {
-  if (state.forward.has(c)) {
-    const v = state.forward.get(c);
-    state.forward.delete(c);
-    state.forward.set(c, v);
+async function getForwardChunk(c, ctx = state.ctx) {
+  if (ctx.forward.has(c)) {
+    const v = ctx.forward.get(c);
+    ctx.forward.delete(c);
+    ctx.forward.set(c, v);
     return v;
   }
-  if (state.forwardPending.has(c)) return state.forwardPending.get(c);
+  if (ctx.forwardPending.has(c)) return ctx.forwardPending.get(c);
   const p = (async () => {
-    const raw = await fetchBytes(`${DATA_BASE}/forward/${pad(c, 4)}.gz`);
+    const raw = await fetchBytes(`${ctx.dataBase}/forward/${pad(c, 4)}.gz`);
     const buf = await gunzip(raw);
     const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     const start = dv.getUint32(0, true);
@@ -774,21 +849,21 @@ async function getForwardChunk(c) {
       for (let i = 0; i < nEdges; i++) deltas[i] = dv.getUint32(edgeBase + i * 4, true);
     }
     const chunk = { start, count, offs, deltas };
-    lru(state.forward, c, chunk, 12);
+    lru(ctx.forward, c, chunk, 12);
     return chunk;
   })();
-  state.forwardPending.set(c, p);
+  ctx.forwardPending.set(c, p);
   try {
     return await p;
   } finally {
-    state.forwardPending.delete(c);
+    ctx.forwardPending.delete(c);
   }
 }
 
-async function outLinks(u) {
-  const index = await getForwardIndex();
+async function outLinks(u, ctx = state.ctx) {
+  const index = await getForwardIndex(ctx);
   const c = Math.floor(u / index.chunk_nodes);
-  const chunk = await getForwardChunk(c);
+  const chunk = await getForwardChunk(c, ctx);
   const local = u - chunk.start;
   if (local < 0 || local >= chunk.count) throw new Error('Node outside forward chunk');
   const a = chunk.offs[local], b = chunk.offs[local + 1];
@@ -810,14 +885,14 @@ function mulberry32(a) {
   };
 }
 
-async function buildPath(startIdx, dist, seed) {
+async function buildPath(startIdx, dist, seed, ctx = state.ctx) {
   let u = startIdx;
   let d = dist[u];
   if (d === UNREACHABLE) return null;
   const path = [u];
   const rng = mulberry32((seed ^ Math.imul(u + 1, 2654435761)) >>> 0);
   while (d > 0) {
-    const outs = await outLinks(u);
+    const outs = await outLinks(u, ctx);
     const candidates = [];
     for (let i = 0; i < outs.length; i++) {
       if (dist[outs[i]] === d - 1) candidates.push(outs[i]);
@@ -830,8 +905,8 @@ async function buildPath(startIdx, dist, seed) {
   return path;
 }
 
-async function nextLinks(startIdx, dist, limit = 10) {
-  const outs = await outLinks(startIdx);
+async function nextLinks(startIdx, dist, limit = 10, ctx = state.ctx) {
+  const outs = await outLinks(startIdx, ctx);
   const d0 = dist[startIdx];
   const rows = [];
   for (let i = 0; i < outs.length; i++) {
@@ -841,42 +916,42 @@ async function nextLinks(startIdx, dist, limit = 10) {
   }
   rows.sort((a, b) => a.d - b.d || a.idx - b.idx);
   const top = rows.slice(0, limit);
-  const titles = await getTitles(top.map((r) => r.idx));
+  const titles = await getTitles(top.map((r) => r.idx), ctx);
   return top.map((r, i) => ({ ...r, title: titles[i], delta: r.d - d0 }));
 }
 
-async function getLayerIds(endIdx, layer) {
+async function getLayerIds(endIdx, layer, ctx = state.ctx) {
   const key = `${endIdx}:${layer}`;
-  if (state.layerCache.has(key)) {
-    const v = state.layerCache.get(key);
-    state.layerCache.delete(key);
-    state.layerCache.set(key, v);
+  if (ctx.layerCache.has(key)) {
+    const v = ctx.layerCache.get(key);
+    ctx.layerCache.delete(key);
+    ctx.layerCache.set(key, v);
     return v;
   }
-  const tb = await loadTablebase(endIdx);
+  const tb = await loadTablebase(endIdx, ctx);
   const dist = tb.dist;
   let count = 0;
   for (let i = 0; i < dist.length; i++) if (dist[i] === layer) count++;
   const ids = new Uint32Array(count);
   let j = 0;
   for (let i = 0; i < dist.length; i++) if (dist[i] === layer) ids[j++] = i;
-  lru(state.layerCache, key, ids, 3);
+  lru(ctx.layerCache, key, ids, 3);
   return ids;
 }
 
 /* ------------------------------------------------------------------ wikipedia api */
-function wikiApi(params) {
-  const u = new URL('/w/api.php', state.wikiUrl || WIKI_DEF.url);
+function wikiApi(params, ctx = state.ctx) {
+  const u = new URL('/w/api.php', ctx.url || ctx.def.url);
   u.search = new URLSearchParams({ format: 'json', origin: '*', ...params }).toString();
   return u.toString();
 }
 const stripHtml = (s) => String(s || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
 
-async function canonicalEnding(raw) {
+async function canonicalEnding(raw, ctx = state.ctx) {
   const title = norm(String(raw || '').replace(/#.*$/, ''));
   if (!title) return title;
   try {
-    const j = await fetchJSON(wikiApi({ action: 'query', titles: title, redirects: '1', formatversion: '2' }));
+    const j = await fetchJSON(wikiApi({ action: 'query', titles: title, redirects: '1', formatversion: '2' }, ctx));
     const page = j.query?.pages?.[0];
     if (page && !page.missing && page.title) return norm(page.title);
   } catch {
@@ -886,49 +961,53 @@ async function canonicalEnding(raw) {
   return title;
 }
 
-async function opensearch(q) {
+async function opensearch(q, ctx = state.ctx) {
   const key = q.toLowerCase();
-  if (state.opensearch.has(key)) return state.opensearch.get(key);
-  const j = await fetchJSON(wikiApi({ action: 'opensearch', search: q, limit: '8', namespace: '0' }));
-  const items = (j[1] || []).map((t, i) => ({ title: t, sub: stripHtml(j[2]?.[i]) || `${state.wikiName} article` }));
-  lru(state.opensearch, key, items, 40);
+  if (ctx.opensearch.has(key)) return ctx.opensearch.get(key);
+  const j = await fetchJSON(wikiApi({ action: 'opensearch', search: q, limit: '8', namespace: '0' }, ctx));
+  const items = (j[1] || []).map((t, i) => ({
+    title: t,
+    sub: stripHtml(j[2]?.[i]) || `${ctx.name} article`,
+    wiki: ctx.id,
+    badge: ctx.def.label,
+  }));
+  lru(ctx.opensearch, key, items, 40);
   return items;
 }
 
-async function resolveStart(raw) {
+async function resolveStart(raw, ctx = state.ctx) {
   let title = norm(raw.replace(/#.*$/, ''));
   if (!title) throw new Error('Enter a start article.');
-  const direct = findEnding(title);
-  if (direct) return { idx: direct.i, title: direct.t, pageid: direct.p };
+  const direct = findEnding(title, ctx);
+  if (direct) return { idx: direct.i, title: direct.t, pageid: direct.p, wiki: ctx.id };
   // Most starts are already in the local title index.  Resolving there avoids
   // a Wikipedia API round trip and a page-id bucket fetch.
   try {
-    const local = await localTitleLookup(title);
-    if (local) return local;
+    const local = await localTitleLookup(title, ctx);
+    if (local) return { ...local, wiki: ctx.id };
   } catch {
     // Fall through to the API if the local shard is unavailable.
   }
   try {
-    const j = await fetchJSON(wikiApi({ action: 'query', titles: title, redirects: '1', formatversion: '2' }));
+    const j = await fetchJSON(wikiApi({ action: 'query', titles: title, redirects: '1', formatversion: '2' }, ctx));
     const page = j.query?.pages?.[0];
     if (page && !page.missing) {
       const canonical = page.title;
       const pid = page.pageid;
-      const idx = await nodeForPageid(pid);
-      if (idx !== null) return { idx, title: canonical, pageid: pid };
-      const local = await localTitleLookup(canonical);
-      if (local) return { ...local, pageid: pid };
-      throw new Error(`“${canonical}” is not in the ${state.manifest?.snapshot || 'current'} snapshot. It may have been created afterwards.`);
+      const idx = await nodeForPageid(pid, ctx);
+      if (idx !== null) return { idx, title: canonical, pageid: pid, wiki: ctx.id };
+      const local = await localTitleLookup(canonical, ctx);
+      if (local) return { ...local, pageid: pid, wiki: ctx.id };
+      throw new Error(`“${canonical}” is not in the ${ctx.manifest?.snapshot || 'current'} snapshot. It may have been created afterwards.`);
     }
   } catch (e) {
     if (e.message && e.message.includes('is not in the ') && e.message.includes(' snapshot.')) throw e;
     // Network / API failure: fall through to the local title index.
   }
-  const local = await localTitleLookup(title);
-  if (local) return local;
-  throw new Error(`Could not find “${title}” in the snapshot. Check the spelling, or try a redirect target.`);
+  const local = await localTitleLookup(title, ctx);
+  if (local) return { ...local, wiki: ctx.id };
+  throw new Error(`Could not find “${title}” in the ${ctx.name} snapshot. Check the spelling, or try a redirect target.`);
 }
-
 /* ------------------------------------------------------------------ ui helpers */
 function showToastError(e) {
   const msg = e?.message || String(e);
@@ -1023,6 +1102,7 @@ function makeCombo({ input, menu, hint, getItems, onSelect, empty = 'No matches.
     }
   };
   input.addEventListener('input', () => {
+    state.inputWikiHint = '';
     clearTimeout(timer);
     timer = setTimeout(run, 150);
   });
@@ -1053,11 +1133,46 @@ function endingSub(e) {
   return `${direct} direct links · ${e.od ? 'computed on demand' : 'max ' + e.d}`;
 }
 
-async function endingItems(q, { live = true } = {}) {
+function normalizeScope(scope) {
+  return ['en', 'pl', 'both'].includes(scope) ? scope : 'both';
+}
+
+function scopeWikis(scope = state.probeScope) {
+  const value = normalizeScope(scope);
+  return value === 'both' ? ['en', 'pl'] : [value];
+}
+
+function probeContexts(scope = state.probeScope) {
+  return scopeWikis(scope).map((id) => WIKI_CTX[id]);
+}
+
+function setProbeScope(scope, { updateHash = false } = {}) {
+  scope = normalizeScope(scope);
+  state.probeScope = scope;
+  $$('[data-probe-scope]').forEach((btn) => {
+    const on = btn.dataset.probeScope === scope;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+  if (updateHash && state.routes.view === 'probe') {
+    const params = new URLSearchParams(state.routes.params);
+    if (scope === 'both') params.delete('scope');
+    else params.set('scope', scope);
+    const u = new URL(location.href);
+    // The top-level query is only an initial default; the route is
+    // authoritative once the user touches the control.
+    u.searchParams.delete('scope');
+    const hash = '#/probe' + (params.toString() ? '?' + params.toString() : '');
+    history.replaceState(null, '', u.pathname + (u.search || '') + hash);
+    state.routes.params = params;
+  }
+}
+
+async function endingItems(q, { live = true, ctx = state.ctx } = {}) {
   const query = q.trim().toLowerCase();
-  const pool = state.ondemandRows.length ? [...state.endings, ...state.ondemandRows] : state.endings;
+  const pool = ctx.ondemandRows.length ? [...ctx.endings, ...ctx.ondemandRows] : ctx.endings;
   if (!query) {
-    return state.endings.slice(0, 8).map((e) => ({ title: e.t, sub: endingSub(e), row: e }));
+    return ctx.endings.slice(0, 8).map((e) => ({ title: e.t, sub: endingSub(e), row: e, wiki: ctx.id }));
   }
   const starts = [], contains = [];
   for (const e of pool) {
@@ -1068,23 +1183,25 @@ async function endingItems(q, { live = true } = {}) {
   const items = [...starts, ...contains].slice(0, 9).map((e) => ({
     title: e.t,
     sub: endingSub(e),
-    badge: e.od ? 'on demand' : '',
+    badge: `${ctx.def.label}${e.od ? ' · OD' : ''}`,
     row: e,
+    wiki: ctx.id,
   }));
   if (!live || query.length < 2 || items.length >= 9) return items;
 
   // Offer live Wikipedia titles for articles outside the tablebase.  Picking
   // one canonicalizes the spelling before the on-demand request.
   try {
-    const suggestions = await opensearch(q.trim());
+    const suggestions = await opensearch(q.trim(), ctx);
     const seen = new Set(items.map((it) => it.title.toLowerCase()));
     for (const s of suggestions) {
       if (seen.has(s.title.toLowerCase())) continue;
       items.push({
         title: s.title,
-        sub: `${state.wikiName} article${WIKI_DEF.ondemand ? ' · request a table' : ''}`,
-        badge: WIKI_DEF.ondemand ? 'on demand' : '',
-        request: WIKI_DEF.ondemand,
+        sub: `${ctx.name} article · request a table`,
+        badge: `${ctx.def.label} · OD`,
+        request: true,
+        wiki: ctx.id,
       });
       if (items.length >= 9) break;
     }
@@ -1092,6 +1209,51 @@ async function endingItems(q, { live = true } = {}) {
     // Keep the local matches when the API is unavailable.
   }
   return items;
+}
+
+function mergeSuggestions(lists) {
+  const out = [];
+  const max = Math.max(0, ...lists.map((l) => l.length));
+  for (let i = 0; i < max; i++) {
+    for (const list of lists) if (list[i]) out.push(list[i]);
+  }
+  return out;
+}
+
+async function startSuggestions(q) {
+  const ctxs = probeContexts();
+  if (ctxs.length === 1) return opensearch(q, ctxs[0]);
+  const settled = await Promise.allSettled(ctxs.map((ctx) => opensearch(q, ctx)));
+  return mergeSuggestions(settled.filter((r) => r.status === 'fulfilled').map((r) => r.value));
+}
+
+async function endSuggestions(q) {
+  const ctxs = probeContexts();
+  // The non-active wiki is loaded lazily.  Suggestions must not silently
+  // ignore it just because its manifest has not arrived yet.
+  await Promise.all(
+    ctxs.map(async (ctx) => {
+      try {
+        await loadWiki(ctx);
+        await loadOndemand(ctx);
+      } catch {
+        // The live opensearch fallback still works for this wiki.
+      }
+    })
+  );
+  if (ctxs.length === 1) {
+    const ctx = ctxs[0];
+    return endingItems(q, { ctx, live: ctx.def.ondemand });
+  }
+  const settled = await Promise.allSettled(
+    ctxs.map((ctx) => endingItems(q, { ctx, live: ctx.def.ondemand }))
+  );
+  return mergeSuggestions(settled.filter((r) => r.status === 'fulfilled').map((r) => r.value));
+}
+
+function inputWikiLabel(hint) {
+  if (hint === 'en' || hint === 'pl') return WIKI_CTX[hint].name;
+  return 'English or Polish Wikipedia';
 }
 
 let startCombo, endCombo, layersEndCombo, compareEndCombo;
@@ -1102,23 +1264,26 @@ function setupCombos() {
     menu: el.startMenu,
     hint: el.startHint,
     empty: 'No live suggestions. Press Enter to resolve exactly.',
-    getItems: async (q) => opensearch(q),
-    onSelect: (item) => { el.start.value = item.title; el.startHint.textContent = `Any ${state.wikiName} article`; },
+    getItems: startSuggestions,
+    onSelect: (item) => {
+      el.start.value = item.title;
+      if (item.wiki) state.inputWikiHint = item.wiki;
+      el.startHint.textContent = item.wiki ? `${WIKI_CTX[item.wiki].name} article` : inputWikiLabel(state.inputWikiHint);
+    },
   });
   endCombo = makeCombo({
     input: el.end,
     menu: el.endMenu,
     hint: el.endHint,
-    empty: WIKI_DEF.ondemand
-      ? 'No table yet. Press Enter to request this article.'
-      : 'No precomputed ending matches.',
-    getItems: async (q) => endingItems(q),
+    empty: 'No table yet. Press Enter to resolve this title.',
+    getItems: endSuggestions,
     onSelect: (item) => {
       el.end.value = item.title;
+      if (item.wiki) state.inputWikiHint = item.wiki;
       el.endHint.textContent = item.request
-        ? 'not precomputed · submit to request a table'
+        ? `not precomputed in ${WIKI_CTX[item.wiki]?.name || state.wikiName} · submit to request a table`
         : item.row
-        ? (item.row.od ? `computed on demand · max ${item.row.d} clicks` : `max ${item.row.d} clicks · ${fmt(item.row.l1 ?? item.row.c?.[1] ?? 0)} direct links`)
+        ? `${WIKI_CTX[item.wiki]?.def.label || WIKI_DEF.label} · ${item.row.od ? `computed on demand · max ${item.row.d} clicks` : `max ${item.row.d} clicks · ${fmt(item.row.l1 ?? item.row.c?.[1] ?? 0)} direct links`}`
         : '';
     },
   });
@@ -1126,14 +1291,14 @@ function setupCombos() {
     input: el.layersEnd,
     menu: el.layersEndMenu,
     empty: 'No precomputed ending matches.',
-    getItems: async (q) => endingItems(q, { live: false }),
+    getItems: async (q) => endingItems(q, { live: false, ctx: state.ctx }),
     onSelect: (item) => { el.layersEnd.value = item.title; },
   });
   compareEndCombo = makeCombo({
     input: el.compareEnd,
     menu: el.compareEndMenu,
     empty: 'No precomputed ending matches.',
-    getItems: async (q) => endingItems(q, { live: false }),
+    getItems: async (q) => endingItems(q, { live: false, ctx: state.ctx }),
     onSelect: (item) => {
       el.compareEnd.value = item.title;
       setView('compare');
@@ -1141,7 +1306,6 @@ function setupCombos() {
     },
   });
 }
-
 /* ------------------------------------------------------------------ chart */
 function chartHtml(endRow, counts, max, { compactMode = false, interactive = true } = {}) {
   const values = [];
@@ -1190,10 +1354,14 @@ function chartHtml(endRow, counts, max, { compactMode = false, interactive = tru
   </div>`;
 }
 
-function bindChart(root, endTitle) {
+function bindChart(root, endTitle, ctx = state.ctx) {
   $$('.chart-bar', root).forEach((btn) => {
     btn.addEventListener('click', () => {
       const layer = btn.dataset.layer;
+      if (ctx.id !== WIKI_ID) {
+        location.href = wikiViewHref('layers', { end: endTitle, layer }, ctx);
+        return;
+      }
       if (state.routes.view === 'layers') {
         state.layers.layer = Number(layer);
         state.layers.page = 0;
@@ -1229,102 +1397,125 @@ function ondemandRequestId() {
   return `od-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function ondemandIssueUrl(title, requestId, startTitle = '') {
+function ondemandIssueUrl(title, requestId, startTitle = '', wiki = 'en') {
   const u = new URL(`https://github.com/${ONDEMAND_REPO}/issues/new`);
   u.searchParams.set('title', `[ending] ${title}`);
-  const back = new URLSearchParams({ end: title });
+  const back = new URLSearchParams({ end: title, scope: wiki });
   if (startTitle) back.set('start', startTitle);
-  const returnUrl = `${location.origin}${location.pathname}#/probe?${back.toString()}`;
+  const site = `${location.origin}${location.pathname}`;
+  const returnUrl = `${site}${wiki === 'en' ? '' : `?wiki=${wiki}`}#/probe?${back.toString()}`;
+  const ctx = WIKI_CTX[wiki] || WIKI_CTX.en;
   u.searchParams.set(
     'body',
-    `Request ID: ${requestId}\n\nPlease compute the distance table for **${title}**.\n\n` +
+    `Wiki: ${wiki}\nRequest ID: ${requestId}\n\n` +
+      `Please compute the distance table for the ${ctx.name} article **${title}**.\n\n` +
       `Requested from ${returnUrl}`
   );
   return u.toString();
 }
 
-function showOndemandRequest(rawTitle, { startTitle = '', reroll = null } = {}) {
+function bindOndemandRequestButtons(entries, startTitle = '') {
+  $$('[data-request-wiki]', el.result).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wait = ondemandCooldownRemaining();
+      if (wait > 0) {
+        toast(`Please wait ${wait}s before requesting another table.`, 'error');
+        return;
+      }
+      const entry = entries.find((e) => e.ctx.id === btn.dataset.requestWiki);
+      if (!entry) return;
+      const title = entry.title || norm(el.end.value);
+      const requestId = ondemandRequestId();
+      const issueUrl = ondemandIssueUrl(title, requestId, startTitle, entry.ctx.id);
+      // `noopener` makes window.open() return null even when the tab opens, so
+      // do not treat a null return as a blocked popup.  The waiting card always
+      // offers a direct link to the issue.
+      window.open(issueUrl, '_blank', 'noopener');
+      localStorage.setItem(ONDEMAND_LAST_KEY, String(Date.now()));
+      showOndemandWaiting(title, requestId, issueUrl, entry.ctx.id);
+    });
+  });
+}
+
+function showOndemandRequest(rawTitle, { startTitle = '', reroll = null, pending = null } = {}) {
   el.submit.disabled = false;
   const title = norm(rawTitle);
   if (!title) {
     showError('Ending required', 'Type the article title you want to reach.');
     return;
   }
-  if (!WIKI_DEF.ondemand) {
-    el.submit.disabled = false;
+  const entries = Array.isArray(pending) && pending.length
+    ? pending
+    : [{ ctx: state.ctx.def.ondemand ? state.ctx : probeContexts()[0], title }];
+  const usable = entries.filter((e) => e.ctx?.def?.ondemand);
+  if (!usable.length) {
     el.result.innerHTML = `<div class="empty-result slim">
       <div class="empty-graphic"><svg><use href="#i-target"/></svg></div>
-      <div><h2>“${esc(title)}” is not in the ${esc(state.wikiName)} set.</h2>
-      <p>This release ships ${fmt(state.manifest?.endings || 0)} precomputed ${esc(state.wikiName)} endings. On-demand computation is currently available for English Wikipedia only.</p>
-      <p><a href="?wiki=en#/probe">Switch to English Wikipedia</a> or choose one of the precomputed Polish endings.</p></div>
+      <div><h2>“${esc(title)}” is not in the selected set.</h2>
+      <p>This release ships precomputed endings for both English and Polish Wikipedia. Pick one of those endings, or switch the probe filter to include the other wiki.</p></div>
     </div>`;
     return;
   }
-  const requestId = ondemandRequestId();
-  const issueUrl = ondemandIssueUrl(title, requestId, startTitle);
-  const pairLine = startTitle
-    ? `<div class="ondemand-pair"><span>Random pair</span><b>${esc(startTitle)}</b> → <b>${esc(title)}</b></div>`
+  const firstTitle = usable[0].title || title;
+  const pairTitle = usable.length === 1 ? startTitle : '';
+  const pairLine = pairTitle
+    ? `<div class="ondemand-pair"><span>${reroll ? 'Random pair' : 'Start'}</span><b>${esc(pairTitle)}</b> → <b>${esc(firstTitle)}</b></div>`
     : '';
   el.result.innerHTML = `<div class="ondemand-card">
     <div class="ondemand-icon"><svg><use href="#i-target"/></svg></div>
     <div class="ondemand-main">
       <div class="section-label"><span>Not precomputed yet</span><span class="aside">on-demand table</span></div>
-      <h2>“${esc(title)}” has no table yet.</h2>
-      <p>The site ships exact tables for ${fmt(state.manifest?.endings || 10029)} endings. You can request this one: the worker runs the same reverse BFS over the ${fmt(state.manifest?.articles || 7272843)}-article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
+      <h2>“${esc(firstTitle)}” has no table yet.</h2>
+      <p>The site ships exact tables for thousands of endings in each wiki. You can request this one: a worker runs the same reverse BFS over that wiki's article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
       ${pairLine}
+      <div class="ondemand-targets">
+        ${usable
+          .map(
+            (e) => `<div class="ondemand-target">
+              <span class="wiki-chip">${e.ctx.def.label}</span>
+              <div class="ondemand-target-copy">
+                <strong>${esc(e.ctx.name)}</strong>
+                <span>${fmt(e.ctx.manifest?.endings || 0)} precomputed endings · ${fmt(e.ctx.manifest?.articles || 0)} articles</span>
+              </div>
+              <button class="primary-btn small" type="button" data-request-wiki="${e.ctx.id}">Request table</button>
+            </div>`
+          )
+          .join('')}
+      </div>
       <div class="ondemand-actions">
-        <button class="primary-btn" id="od-request" type="button"><svg><use href="#i-target"/></svg> Request computation</button>
         <button class="ghost-btn" id="od-check" type="button">Check again</button>
         ${reroll ? '<button class="ghost-btn" id="od-reroll" type="button">Reroll pair</button>' : ''}
       </div>
-      <p class="ondemand-note">Anyone with a GitHub account can request a table. Opens a pre-filled issue; requests are limited to one per 10 seconds per user. The local worker usually answers in seconds, and GitHub Actions takes over if it is offline.</p>
+      <p class="ondemand-note">Anyone with a GitHub account can request a table. Opens a pre-filled issue; requests are limited to one per 10 seconds per user across both wikis. The local worker usually answers in seconds, and GitHub Actions takes over if it is offline.</p>
     </div>
   </div>`;
-  $('#od-request')?.addEventListener('click', () => {
-    const wait = ondemandCooldownRemaining();
-    if (wait > 0) {
-      toast(`Please wait ${wait}s before requesting another table.`, 'error');
-      return;
-    }
-    // `noopener` makes window.open() return null even when the tab opens, so
-    // do not treat a null return as a blocked popup.  The waiting card always
-    // offers a direct link to the issue.
-    window.open(issueUrl, '_blank', 'noopener');
-    localStorage.setItem(ONDEMAND_LAST_KEY, String(Date.now()));
-    showOndemandWaiting(title, requestId, issueUrl);
-  });
+  bindOndemandRequestButtons(usable, pairTitle);
   $('#od-check')?.addEventListener('click', async () => {
-    showLoading('Checking for a computed table…');
-    await loadOndemand(true);
-    const row = findEnding(title);
-    if (row) {
-      el.end.value = row.t;
-      await runProbe({ start: el.start.value, end: row.t });
-    } else {
-      showOndemandRequest(title, { startTitle, reroll });
-      toast('That table is not ready yet.', 'error');
-    }
+    showLoading('Checking the on-demand indexes…');
+    await Promise.all(usable.map((e) => loadOndemand(e.ctx, true)));
+    await runProbe({ start: el.start.value.trim(), end: firstTitle, scope: state.probeScope });
   });
   $('#od-reroll')?.addEventListener('click', () => {
     if (typeof reroll === 'function') reroll();
   });
 }
 
-function showOndemandWaiting(title, requestId, issueUrl) {
+function showOndemandWaiting(title, requestId, issueUrl, wiki = 'en') {
+  const ctx = WIKI_CTX[wiki] || WIKI_CTX.en;
   const pollId = ++state.ondemandPoll;
   const seq = state.probeSeq;
   const started = Date.now();
   el.result.innerHTML = `<div class="ondemand-card waiting">
     <div class="ondemand-icon"><div class="spinner"></div></div>
     <div class="ondemand-main">
-      <div class="section-label"><span>Waiting for the table worker</span><span class="aside">${esc(requestId)}</span></div>
-      <h2>Building the table for “${esc(title)}”.</h2>
+      <div class="section-label"><span>Waiting for the table worker</span><span class="aside">${esc(ctx.def.label)} · ${esc(requestId)}</span></div>
+      <h2>Building the ${esc(ctx.name)} table for “${esc(title)}”.</h2>
       <p id="od-status">This usually takes a few seconds. You can leave this page; the table will be here when you come back.</p>
       <div class="ondemand-actions">
         <button class="primary-btn" id="od-check" type="button">Check again</button>
         <a class="ghost-btn" href="${esc(issueUrl)}" target="_blank" rel="noopener">Open the GitHub issue</a>
       </div>
-      <p class="ondemand-note">The local worker answers quickly. If it is offline, GitHub Actions takes over and may take a few minutes to restore its graph cache.</p>
+      <p class="ondemand-note">The local worker answers quickly. If it is offline, GitHub Actions takes over and may take a few minutes to restore its graph cache for ${esc(ctx.def.label)}.</p>
     </div>
   </div>`;
 
@@ -1342,39 +1533,76 @@ function showOndemandWaiting(title, requestId, issueUrl) {
     }
     if (status) {
       status.textContent = mins < 1
-        ? 'Waiting for the worker to pick this up…'
+        ? `Waiting for the ${ctx.def.label} worker to pick this up…`
         : mins < 5
         ? `Still working (${mins} min). The local worker may be offline; GitHub Actions is the fallback.`
         : `Still waiting after ${mins} min. Check the GitHub issue for the worker status.`;
     }
     try {
-      await loadOndemand(true);
+      await loadOndemand(ctx, true);
     } catch (e) {
       return;
     }
     if (pollId !== state.ondemandPoll || seq !== state.probeSeq) { clearInterval(timer); return; }
-    const row = findEnding(title);
+    const row = findEnding(title, ctx);
     if (row) {
       clearInterval(timer);
       el.end.value = row.t;
-      await runProbe({ start: el.start.value, end: row.t });
+      await runProbe({ start: el.start.value, end: row.t, scope: state.probeScope });
     }
   }, 10000);
 
   $('#od-check')?.addEventListener('click', async () => {
-    await loadOndemand(true);
-    const row = findEnding(title);
+    await loadOndemand(ctx, true);
+    const row = findEnding(title, ctx);
     if (row) {
       clearInterval(timer);
       el.end.value = row.t;
-      await runProbe({ start: el.start.value, end: row.t });
+      await runProbe({ start: el.start.value, end: row.t, scope: state.probeScope });
     } else {
       toast('Not ready yet. Tables usually appear within seconds; the fallback can take a few minutes.', 'error');
     }
   });
 }
 
-function linkRowsHtml(links, d) {
+function appendProbePending(pending, startTitle = '') {
+  const rows = pending
+    .map(
+      (r) => `<div class="probe-pending-row">
+        <span class="wiki-chip">${r.ctx.def.label}</span>
+        <span class="probe-pending-text"><strong>${esc(r.title || norm(el.end.value))}</strong> has no precomputed table in ${esc(r.ctx.name)}.</span>
+        <button class="ghost-btn" type="button" data-request-wiki="${r.ctx.id}">Request table</button>
+      </div>`
+    )
+    .join('');
+  const box = document.createElement('div');
+  box.className = 'probe-pending';
+  box.innerHTML = `<span class="probe-pending-label">Also checked</span>${rows}`;
+  el.result.appendChild(box);
+  bindOndemandRequestButtons(pending, startTitle);
+}
+
+function wikiViewHref(view, params, ctx = state.ctx) {
+  const u = new URL(location.href);
+  if (ctx.id === 'en') u.searchParams.delete('wiki');
+  else u.searchParams.set('wiki', ctx.id);
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v !== undefined && v !== null && v !== '') q.set(k, v);
+  }
+  u.hash = '#/' + view + (q.toString() ? '?' + q.toString() : '');
+  return u.toString();
+}
+
+function probeShareUrl(res) {
+  return wikiViewHref(
+    'probe',
+    { start: res.start.title, end: res.end.t, seed: res.seed, scope: state.probeScope },
+    res.ctx
+  );
+}
+
+function linkRowsHtml(links, d, ctx = state.ctx) {
   if (d === 0 || d === UNREACHABLE) {
     return `<div class="links-empty">${d === 0 ? 'This is the ending; there is nothing left to click.' : 'No reachable out-links to rank.'}</div>`;
   }
@@ -1387,24 +1615,26 @@ function linkRowsHtml(links, d) {
         <span class="link-dist ${dcls}">${l.d}</span>
         <span class="link-title">${esc(l.title)}</span>
         <span class="link-delta ${l.delta === -1 ? 'minus' : ''}">${delta}</span>
-        <a class="link-open" href="${wikiUrl(l.title)}" target="_blank" rel="noopener" title="Open on Wikipedia" aria-label="Open ${esc(l.title)} on Wikipedia"><svg><use href="#i-external"/></svg></a>
+        <a class="link-open" href="${wikiUrl(l.title, ctx)}" target="_blank" rel="noopener" title="Open on Wikipedia" aria-label="Open ${esc(l.title)} on Wikipedia"><svg><use href="#i-external"/></svg></a>
       </div>`;
     })
     .join('');
 }
 
-function resultHtml(res) {
-  const { start, end, tb, d, path, titles, links } = res;
+function resultHtml(res, key = res.ctx.id) {
+  const { ctx, start, end, tb, d, path, titles, links } = res;
+  const snapshot = ctx.manifest?.snapshot || '';
   const num = d === UNREACHABLE ? '∞' : String(d);
   const cls = distClass(d);
   const sentence =
     d === UNREACHABLE
-      ? `${esc(start.title)} cannot reach ${esc(end.t)} in the ${esc(state.manifest.snapshot)} snapshot.`
+      ? `${esc(start.title)} cannot reach ${esc(end.t)} in the ${esc(snapshot)} ${esc(ctx.name)} snapshot.`
       : d === 0
       ? `${esc(start.title)} is the ending itself.`
       : d === 1
       ? `${esc(start.title)} links directly to ${esc(end.t)}.`
       : `${esc(start.title)} is exactly ${d} clicks from ${esc(end.t)}.`;
+  const canCompare = !end.od && !!(ctx.manifest?.compare_file && ctx.manifest?.previous_snapshot);
   const pathHtml =
     d === UNREACHABLE
       ? ''
@@ -1416,7 +1646,7 @@ function resultHtml(res) {
                 const t = titles[i];
                 const last = i === path.length - 1;
                 return `${i ? '<span class="path-arrow"><svg><use href="#i-arrow"/></svg></span>' : ''}
-                  <a class="path-step ${last ? 'target' : ''}" href="${wikiUrl(t)}" target="_blank" rel="noopener" style="animation-delay:${i * 45}ms">
+                  <a class="path-step ${last ? 'target' : ''}" href="${wikiUrl(t, ctx)}" target="_blank" rel="noopener" style="animation-delay:${i * 45}ms">
                     <span class="path-step-index">${String(i).padStart(2, '0')}</span>
                     <span class="path-step-title">${esc(t)}</span>
                     <span class="path-step-meta">${last ? 'ending · 0 clicks' : `${path.length - 1 - i} to go`}</span>
@@ -1427,9 +1657,15 @@ function resultHtml(res) {
         </div>`;
   const linkRows = res.linksPending
     ? `<div class="links-empty links-loading"><div class="spinner"></div> Ranking the next clicks…</div>`
-    : linkRowsHtml(links, d);
+    : linkRowsHtml(links, d, ctx);
 
-  return `<div class="result-card">
+  return `<div class="result-card" id="result-card-${esc(key)}" data-result="${esc(key)}">
+    <div class="result-wiki-bar">
+      <span class="wiki-chip">${esc(ctx.def.label)}</span>
+      <span class="result-wiki-name">${esc(ctx.name)}</span>
+      <span class="result-wiki-meta">${esc(snapshot)} snapshot</span>
+      <a class="result-wiki-link" href="${wikiUrl(end.t, ctx)}" target="_blank" rel="noopener">Open ending on Wikipedia <svg><use href="#i-external"/></svg></a>
+    </div>
     <div class="result-hero">
       <div class="distance-display"><span class="distance-num ${cls}">${num}</span><span class="distance-unit">clicks</span></div>
       <div class="result-copy">
@@ -1438,7 +1674,7 @@ function resultHtml(res) {
         <div class="result-badges">
           <span class="badge good"><svg><use href="#i-check"/></svg> exact BFS distance</span>
           ${end.od ? '<span class="badge warn">computed on demand</span>' : ''}
-          <span class="badge">snapshot ${esc(state.manifest.snapshot)}</span>
+          <span class="badge">${esc(ctx.def.label)} · snapshot ${esc(snapshot)}</span>
           <span class="badge">${compact(tb.counts.slice(0, 255).reduce((a, b) => a + b, 0))} reachable</span>
           <span class="badge ${tb.counts[255] ? 'warn' : ''}">${fmt(tb.counts[255])} unreachable</span>
           <span class="badge">${bytes(tb.bytes)} table</span>
@@ -1447,41 +1683,42 @@ function resultHtml(res) {
       <div class="result-actions">
         <button class="ghost-btn" type="button" data-action="copy-path"><svg><use href="#i-copy"/></svg> Copy path</button>
         <button class="ghost-btn" type="button" data-action="copy-link"><svg><use href="#i-share"/></svg> Share</button>
-        ${!end.od && state.manifest?.previous_snapshot ? `<button class="ghost-btn" type="button" data-action="compare"><svg><use href="#i-compare"/></svg> Compare snapshots</button>` : ''}
+        ${canCompare ? `<button class="ghost-btn" type="button" data-action="compare"><svg><use href="#i-compare"/></svg> Compare snapshots</button>` : ''}
         <button class="ghost-btn" type="button" data-action="random-start"><svg><use href="#i-random"/></svg> Random start</button>
-        <a class="ghost-btn" href="${wikiUrl(end.t)}" target="_blank" rel="noopener"><svg><use href="#i-external"/></svg> Ending</a>
+        <a class="ghost-btn" href="${wikiUrl(end.t, ctx)}" target="_blank" rel="noopener"><svg><use href="#i-external"/></svg> Ending</a>
       </div>
     </div>
-    <div id="compare-slot"></div>
+    <div data-compare-slot></div>
     ${pathHtml}
     <div class="result-grid">
       ${chartHtml(end, tb.counts, tb.max, { interactive: !end.od })}
       <div class="panel">
         <div class="panel-head">
           <div><h3>Best clicks from ${esc(start.title)}</h3><p>Out-links ranked by their distance to ${esc(end.t)}. <span class="badge good" style="margin-left:4px">−1 is a shortest move</span></p></div>
-          <span class="mono" id="links-count">${res.linksPending ? '…' : `${links.length} shown`}</span>
+          <span class="mono" data-links-count>${res.linksPending ? '…' : `${links.length} shown`}</span>
         </div>
-        <div class="links-list">${linkRows}</div>
+        <div class="links-list" data-links-list>${linkRows}</div>
       </div>
     </div>
   </div>`;
 }
 
-async function showResultComparison(res) {
-  const slot = $('#compare-slot');
+async function showResultComparison(root, res) {
+  const slot = root.querySelector('[data-compare-slot]');
   if (!slot) return;
   if (slot.dataset.state === 'shown') {
     slot.hidden = !slot.hidden;
     return;
   }
-  if (!state.manifest.previous_snapshot) {
+  const ctx = res.ctx;
+  if (!ctx.manifest?.previous_snapshot || !ctx.manifest?.compare_file) {
     slot.innerHTML = `<div class="compare-inline"><p>No previous snapshot is available for comparison.</p></div>`;
     return;
   }
   slot.dataset.state = 'loading';
-  slot.innerHTML = `<div class="compare-inline"><div class="compare-loading"><div class="spinner"></div><span>Loading the ${esc(state.manifest.previous_snapshot || 'previous')} distance…</span></div></div>`;
+  slot.innerHTML = `<div class="compare-inline"><div class="compare-loading"><div class="spinner"></div><span>Loading the ${esc(ctx.manifest.previous_snapshot || 'previous')} distance…</span></div></div>`;
   try {
-    const diff = await loadDiff(res.end.i);
+    const diff = await loadDiff(res.end.i, ctx);
     const c = compareDecode(diff.delta[res.start.idx], res.d);
     const oldText = c.old === null ? 'not in Nov' : c.old === 255 ? '∞' : String(c.old);
     const newText = res.d === UNREACHABLE ? '∞' : String(res.d);
@@ -1499,10 +1736,10 @@ async function showResultComparison(res) {
         <span class="badge ${tone}">${esc(deltaText)}</span>
       </div>
       <div class="compare-inline-body">
-        <div class="compare-side"><span>${esc(state.manifest.previous_snapshot)}</span><strong>${oldText}</strong><small>clicks</small></div>
+        <div class="compare-side"><span>${esc(ctx.manifest.previous_snapshot)}</span><strong>${oldText}</strong><small>clicks</small></div>
         <span class="compare-arrow"><svg><use href="#i-arrow"/></svg></span>
-        <div class="compare-side"><span>${esc(state.manifest.snapshot)}</span><strong>${newText}</strong><small>clicks</small></div>
-        <div class="compare-inline-note">${comparable ? 'Matched by Wikipedia page ID.' : 'The article or its distance changed state between snapshots.'} <a href="#/compare?end=${encodeURIComponent(res.end.t)}">See all jumps for this ending →</a></div>
+        <div class="compare-side"><span>${esc(ctx.manifest.snapshot)}</span><strong>${newText}</strong><small>clicks</small></div>
+        <div class="compare-inline-note">${comparable ? 'Matched by Wikipedia page ID.' : 'The article or its distance changed state between snapshots.'} <a href="${wikiViewHref('compare', { end: res.end.t }, ctx)}">See all jumps for this ending →</a></div>
       </div>
     </div>`;
   } catch (e) {
@@ -1511,13 +1748,14 @@ async function showResultComparison(res) {
   }
 }
 
-function bindLinkRows(res) {
-  const { end } = res;
-  $$('#result .link-row[data-start]').forEach((row) => {
+function bindLinkRows(root, res) {
+  const { end, ctx } = res;
+  root.querySelectorAll('.link-row[data-start]').forEach((row) => {
     const go = async () => {
       const title = row.dataset.start;
       if (!title) return;
       setInput(el.start, title);
+      state.inputWikiHint = ctx.id;
       await runProbe({ start: title, end: end.t, seed: Math.floor(Math.random() * 1e9) });
     };
     row.addEventListener('click', (e) => { if (!e.target.closest('a')) go(); });
@@ -1525,24 +1763,25 @@ function bindLinkRows(res) {
   });
 }
 
-function bindResult(res) {
-  const { start, end, d, path, titles } = res;
-  $$('#result [data-action]').forEach((btn) => {
+function bindResult(root, res) {
+  const { start, end, d, path, titles, ctx } = res;
+  root.querySelectorAll('[data-action]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const action = btn.dataset.action;
       if (action === 'copy-path') {
         const text = d === UNREACHABLE ? `No path from ${start.title} to ${end.t}` : `${titles.join(' → ')} (${d} clicks)`;
         copyText(text);
       } else if (action === 'copy-link') {
-        copyText(location.href);
+        copyText(probeShareUrl(res));
       } else if (action === 'compare') {
-        await showResultComparison(res);
+        await showResultComparison(root, res);
       } else if (action === 'random-start') {
         const min = Math.max(2, d === UNREACHABLE ? 3 : d);
         try {
-          showLoading('Picking a random start…');
-          const s = await randomStartFor(end.i, min);
+          showLoading(`Picking a random ${ctx.def.label} start…`);
+          const s = await randomStartFor(end.i, min, ctx);
           setInput(el.start, s.title);
+          state.inputWikiHint = ctx.id;
           await runProbe({ start: s.title, end: end.t, seed: Math.floor(Math.random() * 1e9) });
         } catch (e) {
           showError('Could not pick a random start', e.message || String(e));
@@ -1550,103 +1789,228 @@ function bindResult(res) {
       }
     });
   });
-  bindLinkRows(res);
-  if (!end.od) bindChart(el.result, end.t);
+  bindLinkRows(root, res);
+  if (!end.od) bindChart(root, end.t, ctx);
 }
 
-async function runProbe({ start, end, seed = 1, updateHash = true }) {
-  const seq = ++state.probeSeq;
-  endCombo?.close();
-  let endRow = findEnding(end);
-  if (!endRow) {
-    el.submit.disabled = true;
-    showLoading('Looking for a computed table…');
-    await loadOndemand(true);
-    if (seq !== state.probeSeq) return;
-    endRow = findEnding(end);
-    if (!endRow) {
-      end = await canonicalEnding(end);
-      if (seq !== state.probeSeq) return;
-      endRow = findEnding(end);
-    }
-    el.submit.disabled = false;
-    if (!endRow) {
-      if (!WIKI_DEF.ondemand) el.endHint.textContent = 'not precomputed';
-      showOndemandRequest(end);
-      return;
-    }
+async function resolveProbeEnding(ctx, raw) {
+  const title = norm(String(raw || '').replace(/#.*$/, ''));
+  if (!title) return { status: 'missing', ctx, title: '' };
+  let row = findEnding(title, ctx);
+  if (!row) {
+    await loadOndemand(ctx);
+    row = findEnding(title, ctx);
   }
-  startCombo?.close();
-  el.submit.disabled = true;
-  showLoading('Resolving start article…');
+  if (row) return { status: 'ready', ctx, title: row.t, row };
+  // Existing articles without a table are requestable.  Look in the local
+  // snapshot first and only ask the live API for titles missing from it.
   try {
-    const s = await resolveStart(start);
-    if (seq !== state.probeSeq) return;
-    showLoading(`Loading the ${endRow.t} table…`);
-    // The start's out-links and title do not depend on the ending table, so
-    // warm them while the (large) table downloads.  Path reconstruction then
-    // does not pay another round trip for the first hop.
-    Promise.allSettled([outLinks(s.idx), getTitles([s.idx])]);
-    const tb = await loadTablebase(endRow.i);
-    if (seq !== state.probeSeq) return;
-    const d = tb.dist[s.idx];
+    const local = await localTitleLookup(title, ctx);
+    if (local) return { status: 'pending', ctx, title: local.title, pageid: local.pageid };
+  } catch {
+    // Missing shard or offline: the API check below can still answer.
+  }
+  try {
+    const j = await fetchJSON(wikiApi({ action: 'query', titles: title, redirects: '1', formatversion: '2' }, ctx));
+    const page = j.query?.pages?.[0];
+    if (page && !page.missing && page.title) {
+      return { status: 'pending', ctx, title: norm(page.title), pageid: page.pageid };
+    }
+    return { status: 'missing', ctx, title };
+  } catch (e) {
+    return { status: 'unknown', ctx, title, message: e.message || String(e) };
+  }
+}
+
+async function probeOneWiki(ctx, startRaw, endRaw, seed, seq) {
+  try {
+    await loadWiki(ctx);
+    if (seq !== state.probeSeq) return { status: 'cancelled', ctx };
+    const ending = await resolveProbeEnding(ctx, endRaw);
+    if (ending.status !== 'ready') return ending;
+    if (seq !== state.probeSeq) return { status: 'cancelled', ctx };
+    let start;
+    try {
+      start = await resolveStart(startRaw, ctx);
+    } catch (e) {
+      return { status: 'no-start', ctx, title: ending.title, message: e.message || String(e) };
+    }
+    if (seq !== state.probeSeq) return { status: 'cancelled', ctx };
+    const tb = await loadTablebase(ending.row.i, ctx);
+    if (seq !== state.probeSeq) return { status: 'cancelled', ctx };
+    const d = tb.dist[start.idx];
     let path = [], titles = [];
     if (d !== UNREACHABLE) {
-      showLoading('Reconstructing the shortest path…');
-      path = await buildPath(s.idx, tb.dist, seed);
-      if (seq !== state.probeSeq) return;
-      titles = await getTitles(path);
+      path = await buildPath(start.idx, tb.dist, seed, ctx);
+      if (seq !== state.probeSeq) return { status: 'cancelled', ctx };
+      titles = await getTitles(path, ctx);
     }
-    if (seq !== state.probeSeq) return;
-    const res = {
-      start: s, end: endRow, tb, d, path, titles, links: [], seed,
-      linksPending: d > 0 && d !== UNREACHABLE,
+    return {
+      status: 'ok',
+      ctx,
+      res: {
+        ctx,
+        start,
+        end: ending.row,
+        tb,
+        d,
+        path,
+        titles,
+        links: [],
+        seed,
+        linksPending: d > 0 && d !== UNREACHABLE,
+      },
     };
-    state.current = res;
-    el.result.innerHTML = resultHtml(res);
-    bindResult(res);
-    if (res.linksPending) {
-      nextLinks(s.idx, tb.dist, 9).then((links) => {
-        if (seq !== state.probeSeq || state.current !== res) return;
+  } catch (e) {
+    return { status: 'error', ctx, message: e.message || String(e) };
+  }
+}
+
+function orderProbeResults(results, startRaw, endRaw) {
+  if (results.length < 2) return results;
+  const available = new Set(results.map((r) => r.ctx.id));
+  let first = available.has(state.inputWikiHint) ? state.inputWikiHint : '';
+  if (!first) {
+    const wantedEnd = norm(endRaw);
+    const wantedStart = norm(startRaw);
+    // The start title is the stronger language cue: an ending such as
+    // "Albert Einstein" exists under the same spelling in both wikis.
+    const startExact = results.filter((r) => r.res.start.title === wantedStart);
+    if (startExact.length === 1) first = startExact[0].ctx.id;
+    if (!first) {
+      const endExact = results.filter((r) => r.res.end.t === wantedEnd);
+      if (endExact.length === 1) first = endExact[0].ctx.id;
+    }
+  }
+  if (!first && available.has(WIKI_ID)) first = WIKI_ID;
+  if (!first) first = results[0].ctx.id;
+  return results.slice().sort((a, b) => (a.ctx.id === first ? -1 : b.ctx.id === first ? 1 : 0));
+}
+
+function probeSummaryHtml(results) {
+  return `<div class="probe-summary">
+    <span class="probe-summary-label">Outcome by wiki</span>
+    <div class="probe-summary-items">
+      ${results
+        .map(
+          (r) => `<button class="probe-summary-item" type="button" data-jump-result="${r.ctx.id}">
+            <span class="wiki-chip">${r.ctx.def.label}</span>
+            <span class="probe-summary-name">${esc(r.ctx.name)}</span>
+            <strong>${r.res.d === UNREACHABLE ? '∞' : r.res.d}</strong>
+            <span>click${r.res.d === 1 ? '' : 's'}</span>
+          </button>`
+        )
+        .join('')}
+    </div>
+  </div>`;
+}
+
+function updateProbeHints(results) {
+  const active = results.find((r) => r.ctx.id === WIKI_ID) || results[0];
+  if (!active) return;
+  const s = active.res.start;
+  const e = active.res.end;
+  el.startHint.textContent = `${active.ctx.def.label} · node ${fmt(s.idx)}${s.pageid ? ' · page ' + s.pageid : ''}`;
+  el.endHint.textContent = `${active.ctx.def.label} · ${e.od ? `computed on demand · max ${e.d} clicks` : `max ${e.d} clicks · ${fmt(e.l1 ?? e.c?.[1] ?? 0)} direct links`}`;
+}
+
+function renderProbeResults(results, seq) {
+  const summary = results.length > 1 ? probeSummaryHtml(results) : '';
+  el.result.innerHTML = `<div class="probe-results">${summary}${results.map((r) => resultHtml(r.res, r.ctx.id)).join('')}</div>`;
+  results.forEach((entry) => {
+    const root = el.result.querySelector(`[data-result="${entry.ctx.id}"]`);
+    if (!root) return;
+    bindResult(root, entry.res);
+    if (!entry.res.linksPending) return;
+    const res = entry.res;
+    nextLinks(res.start.idx, res.tb.dist, 9, entry.ctx)
+      .then((links) => {
+        if (state.probeSeq !== seq) return;
         res.links = links;
         res.linksPending = false;
-        const list = $('#result .links-list');
-        const count = $('#links-count');
+        const list = root.querySelector('[data-links-list]');
+        const count = root.querySelector('[data-links-count]');
         if (list) {
-          list.innerHTML = linkRowsHtml(links, d);
-          bindLinkRows(res);
+          list.innerHTML = linkRowsHtml(links, res.d, entry.ctx);
+          bindLinkRows(root, res);
         }
         if (count) count.textContent = `${links.length} shown`;
-      }).catch((e) => {
-        if (seq !== state.probeSeq || state.current !== res) return;
+      })
+      .catch((e) => {
+        if (state.probeSeq !== seq) return;
         res.linksPending = false;
-        const list = $('#result .links-list');
+        const list = root.querySelector('[data-links-list]');
         if (list) list.innerHTML = `<div class="links-empty">Could not rank the next clicks: ${esc(e.message || String(e))}</div>`;
-        const count = $('#links-count');
+        const count = root.querySelector('[data-links-count]');
         if (count) count.textContent = '—';
       });
-    }
-    el.startHint.textContent = `node ${fmt(s.idx)}${s.pageid ? ' · page ' + s.pageid : ''}`;
-    el.endHint.textContent = endRow.od
-      ? `computed on demand · max ${endRow.d} clicks`
-      : `max ${endRow.d} clicks · ${fmt(endRow.l1 ?? endRow.c?.[1] ?? 0)} direct links`;
-    if (updateHash) {
-      navigate('probe', { start: s.title, end: endRow.t, seed }, true);
-    }
-    window.scrollTo({ top: Math.max(0, el.result.getBoundingClientRect().top + window.scrollY - 90), behavior: 'smooth' });
-  } catch (e) {
-    console.error(e);
+  });
+}
+
+async function runProbe({ start, end, seed = 1, updateHash = true, scope = state.probeScope }) {
+  const seq = ++state.probeSeq;
+  scope = normalizeScope(scope);
+  setProbeScope(scope);
+  endCombo?.close();
+  startCombo?.close();
+  const ctxs = probeContexts(scope);
+  el.submit.disabled = true;
+  showLoading(
+    ctxs.length > 1
+      ? 'Probing English and Polish…'
+      : `Probing ${ctxs[0].name}…`
+  );
+  try {
+    const results = await Promise.all(ctxs.map((ctx) => probeOneWiki(ctx, start, end, seed, seq)));
     if (seq !== state.probeSeq) return;
-    const msg = e.message || String(e);
-    if (msg === 'not-found') showError('Table not found', `The table for “${endRow.t}” is not available at the data host yet.`);
-    else showError('Probe failed', msg);
+    const ok = orderProbeResults(results.filter((r) => r.status === 'ok'), start, end);
+    const pending = results.filter((r) => r.status === 'pending');
+    if (ok.length) {
+      state.current = ok.map((r) => r.res);
+      renderProbeResults(ok, seq);
+      if (pending.length) appendProbePending(pending, ok.length === 1 ? start : '');
+      updateProbeHints(ok);
+      if (updateHash) {
+        const primary = ok[0].res;
+        const params = { start: primary.start.title, end: primary.end.t, seed };
+        if (scope !== 'both') params.scope = scope;
+        navigate('probe', params, true);
+      }
+      window.scrollTo({ top: Math.max(0, el.result.getBoundingClientRect().top + window.scrollY - 90), behavior: 'smooth' });
+      return;
+    }
+    if (pending.length) {
+      state.current = null;
+      showOndemandRequest(end, { startTitle: start, pending });
+      if (updateHash) {
+        const params = { start, end };
+        if (scope !== 'both') params.scope = scope;
+        navigate('probe', params, true);
+      }
+      return;
+    }
+    const noStart = results.filter((r) => r.status === 'no-start');
+    if (noStart.length === results.length) {
+      showError('Start article not found', noStart.map((r) => `${r.ctx.def.label}: ${r.message}`).join(' · '));
+      return;
+    }
+    const errored = results.filter((r) => ['error', 'unknown'].includes(r.status));
+    if (errored.length === results.length) {
+      showError('Probe failed', errored.map((r) => `${r.ctx.def.label}: ${r.message || 'unavailable'}`).join(' · '));
+      return;
+    }
+    const names = ctxs.map((c) => c.name).join(' or ');
+    showError(
+      'No matching ending',
+      `“${norm(end)}” is not an article in the selected ${names} snapshot${ctxs.length > 1 ? 's' : ''}. Check the spelling, or search for the title in the opposite wiki.`
+    );
   } finally {
     if (seq === state.probeSeq) el.submit.disabled = false;
   }
 }
 
-async function randomStartFor(endIdx, minD = 3) {
-  const tb = await loadTablebase(endIdx);
+async function randomStartFor(endIdx, minD = 3, ctx = state.ctx) {
+  const tb = await loadTablebase(endIdx, ctx);
   let count = 0, chosen = -1;
   for (let i = 0; i < tb.dist.length; i++) {
     const d = tb.dist[i];
@@ -1661,8 +2025,8 @@ async function randomStartFor(endIdx, minD = 3) {
     }
   }
   if (chosen < 0) throw new Error('No reachable start found.');
-  const [title] = await getTitles([chosen]);
-  return { idx: chosen, title, distance: tb.dist[chosen] };
+  const [title] = await getTitles([chosen], ctx);
+  return { idx: chosen, title, distance: tb.dist[chosen], wiki: ctx.id };
 }
 
 function pickTwoDistinct(list) {
@@ -1694,6 +2058,7 @@ async function randomPair(mode) {
       if (!a || !b) throw new Error('The ending list is still loading.');
       setInput(el.start, a.t);
       setInput(el.end, b.t);
+      state.inputWikiHint = WIKI_ID;
       navigate('probe', { start: a.t, end: b.t }, true);
       await runProbe({ start: a.t, end: b.t, seed: Math.floor(Math.random() * 1e9) });
       return;
@@ -1712,6 +2077,7 @@ async function randomPair(mode) {
     }
     setInput(el.start, a.title);
     setInput(el.end, bTitle);
+    state.inputWikiHint = WIKI_ID;
     navigate('probe', { start: a.title, end: bTitle }, true);
     if (findEnding(bTitle)) {
       await runProbe({ start: a.title, end: bTitle, seed: Math.floor(Math.random() * 1e9) });
@@ -2345,8 +2711,8 @@ function renderStaticStats() {
   const maxDistance = Math.max(...state.endings.map((e) => e.d));
   $$('[data-max-distance]').forEach((n) => { n.textContent = maxDistance; });
   if (el.endingsSearch) el.endingsSearch.placeholder = `Search ${fmt(m.endings)} endings…`;
-  if (el.endHint) el.endHint.textContent = `${fmt(m.endings)} precomputed${WIKI_DEF.ondemand ? ' · type any article to compute it' : ''}`;
-  if (el.startHint) el.startHint.textContent = `Any ${state.wikiName} article`;
+  el.endHint.textContent = 'Precomputed endings in both wikis · type any article to request it';
+  el.startHint.textContent = 'Any English or Polish Wikipedia article';
   if (el.end) el.end.placeholder = WIKI_DEF.ondemand ? 'Search or request an ending' : 'Search an ending';
   el.aboutStats.innerHTML = [
     [fmt(m.articles), 'article nodes'],
@@ -2533,13 +2899,15 @@ async function onRoute() {
   if (view === 'probe') {
     const s = params.get('start');
     const e = params.get('end');
+    const scope = normalizeScope(params.get('scope') || state.probeScope);
+    setProbeScope(scope);
     if (e) setInput(el.end, e);
     if (s) setInput(el.start, s);
     if (s && e) {
-      const key = `${s}|${e}|${params.get('seed') || 1}`;
+      const key = `${s}|${e}|${params.get('seed') || 1}|${scope}`;
       if (state.lastProbeKey !== key) {
         state.lastProbeKey = key;
-        await runProbe({ start: s, end: e, seed: Number(params.get('seed') || 1), updateHash: false });
+        await runProbe({ start: s, end: e, seed: Number(params.get('seed') || 1), updateHash: false, scope });
       }
     }
   } else if (view === 'endings') {
@@ -2563,6 +2931,8 @@ async function onRoute() {
     await renderRandomView(params.get('article'));
   } else if (view === 'compare') {
     if (WIKI_ID === 'pl') {
+      el.compareForm.hidden = true;
+      el.compareHeadStats.innerHTML = '';
       el.compareContent.innerHTML = `<div class="empty-result slim"><div class="empty-graphic"><svg><use href="#i-compare"/></svg></div><div><h2>Snapshot comparison is English-only.</h2><p>Polish has one published snapshot so far. Use <a href="?wiki=pl#/languages">Languages</a> to compare Polish and English stats and distances.</p></div></div>`;
     } else {
       await renderCompareView(params.get('end'));
@@ -2592,8 +2962,24 @@ function setupEvents() {
   let endingsSearchTimer = 0;
   let languagesSearchTimer = 0;
   document.addEventListener('click', (e) => {
+    const jump = e.target.closest('[data-jump-result]');
+    if (jump) {
+      document.getElementById(`result-card-${jump.dataset.jumpResult}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     const btn = e.target.closest('[data-random-pair]');
     if (btn && !btn.disabled) randomPair(btn.dataset.randomPair);
+  });
+  $$('[data-probe-scope]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const next = normalizeScope(btn.dataset.probeScope);
+      if (next === state.probeScope) return;
+      setProbeScope(next, { updateHash: true });
+      if (el.start.value.trim() && el.end.value.trim()) {
+        state.lastProbeKey = '';
+        await runProbe({ start: el.start.value.trim(), end: el.end.value.trim(), scope: next });
+      }
+    });
   });
   el.languagesSearch?.addEventListener('input', () => {
     if (!state.languages) return;
@@ -2622,8 +3008,8 @@ function setupEvents() {
     const a = el.start.value;
     el.start.value = el.end.value;
     el.end.value = a;
-    el.startHint.textContent = `Any ${state.wikiName} article`;
-    el.endHint.textContent = `${fmt(state.manifest?.endings || 0)} precomputed${WIKI_DEF.ondemand ? ' · type any article to compute it' : ''}`;
+    el.startHint.textContent = 'Any English or Polish Wikipedia article';
+    el.endHint.textContent = 'Precomputed endings in both wikis · type any article to request it';
   });
   el.endingsSearch.addEventListener('input', () => {
     state.endingsView.q = el.endingsSearch.value;

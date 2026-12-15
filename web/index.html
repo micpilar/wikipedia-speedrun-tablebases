@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>WikiSpeed Tablebases — How many clicks to Wikipedia?</title>
-<meta name="description" content="Probe precomputed shortest-path tablebases for the Wikipedia speedrun game. 10,029 endings, every click measured backwards from the latest English Wikipedia dump.">
+<meta name="description" content="Probe precomputed shortest-path tablebases for the Wikipedia speedrun game. 10,029 English and 9,391 Polish endings, every click measured backwards from the 2026-12-01 dumps.">
 <meta property="og:title" content="WikiSpeed Tablebases">
-<meta property="og:description" content="Every article. Every ending. The shortest number of clicks, precomputed.">
+<meta property="og:description" content="Exact click distances from every English and Polish Wikipedia article to 10,029 and 9,391 precomputed endings.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://micpilar.github.io/wikipedia-speedrun-tablebases/">
 <meta property="og:image" content="https://micpilar.github.io/wikipedia-speedrun-tablebases/og.png">
@@ -127,7 +127,7 @@
       <div class="hero-copy">
         <div class="eyebrow"><span class="eyebrow-dot"></span> The Wikipedia link graph, solved backwards</div>
         <h1>How many clicks<br><em>from here to there?</em></h1>
-        <p class="hero-lede">Every article. Every ending. The shortest number of clicks, precomputed from the <span data-snapshot>latest</span> <span data-wiki-name>English Wikipedia</span> dump. No guessing, no search — just the exact distance and a shortest path.</p>
+        <p class="hero-lede">Every article. Every ending. The shortest number of clicks, precomputed from the <span data-snapshot>latest</span> <span data-wiki-name>English Wikipedia</span> dump. Probe one wiki or both, side by side. No guessing, no search — just the exact distance and a shortest path.</p>
         <div class="stat-ticker" id="stat-ticker" aria-label="Database statistics"></div>
       </div>
       <div class="hero-art" aria-hidden="true">
@@ -157,7 +157,7 @@
           <input id="start-input" name="start" type="text" placeholder="Search any article" spellcheck="false" aria-autocomplete="list" aria-controls="start-menu" aria-expanded="false">
           <div class="combo-menu" id="start-menu" role="listbox"></div>
         </div>
-        <div class="field-hint" id="start-hint">Any <span data-wiki-name>English Wikipedia</span> article</div>
+        <div class="field-hint" id="start-hint">Any English or Polish Wikipedia article</div>
       </div>
       <button class="swap-btn" id="swap-btn" type="button" title="Swap start and ending" aria-label="Swap start and ending">
         <svg><use href="#i-swap"/></svg>
@@ -169,13 +169,20 @@
           <input id="end-input" name="end" type="text" placeholder="Search an ending" spellcheck="false" aria-autocomplete="list" aria-controls="end-menu" aria-expanded="false">
           <div class="combo-menu" id="end-menu" role="listbox"></div>
         </div>
-        <div class="field-hint" id="end-hint"><span data-endings>10,029</span> precomputed · type any article to compute it</div>
+        <div class="field-hint" id="end-hint">Precomputed endings in both wikis · type any article to request it</div>
       </div>
       <button class="primary-btn" id="probe-submit" type="submit">
         <span>Find shortest path</span>
         <svg><use href="#i-arrow"/></svg>
       </button>
     </form>
+
+    <div class="probe-scope" id="probe-scope" role="group" aria-label="Wikipedia languages to probe">
+      <span class="probe-scope-label">Probe</span>
+      <button type="button" data-probe-scope="both" aria-pressed="true"><span class="scope-pair">EN+PL</span> Both wikis</button>
+      <button type="button" data-probe-scope="en" aria-pressed="false"><span class="scope-pair">EN</span> English</button>
+      <button type="button" data-probe-scope="pl" aria-pressed="false"><span class="scope-pair">PL</span> Polish</button>
+    </div>
 
     <div class="examples" id="examples">
       <span class="examples-label">Try</span>
@@ -186,7 +193,7 @@
         <div class="empty-graphic"><svg><use href="#i-grid"/></svg></div>
         <div>
           <h2>Pick a start and an ending.</h2>
-          <p>The tablebase knows the distance from all <span data-footer-articles>7,272,843</span> articles to every precomputed ending. A query takes a few seconds the first time and is instant afterwards. <span data-ondemand-note>Other endings can be computed on demand.</span></p>
+          <p>The tablebase knows the distance from all <span data-footer-articles>7,272,843</span> articles to every precomputed ending in both English and Polish. A query takes a few seconds the first time and is instant afterwards. <span data-ondemand-note>Other endings can be computed on demand.</span></p>
         </div>
         <div class="empty-facts">
           <div><strong>0.5 MB</strong><span>ending index</span></div>
@@ -441,7 +448,7 @@ scripts/generate.sh endings/vital4.txt
           <li><strong>All internal links count.</strong> <code>pagelinks</code> includes navboxes, infoboxes, taxoboxes and citation templates. A body-only variant would need link provenance.</li>
           <li><strong>Namespaces and red links are dropped.</strong> Only namespace-0 article targets are nodes.</li>
           <li><strong>It is a snapshot.</strong> Pages edited after <span data-snapshot>the snapshot date</span> may have different links today.</li>
-          <li><strong>Not every ending is precomputed.</strong> The set covers the vital-article lists; <code>wtb gen</code> adds any other ending in seconds.</li>
+          <li><strong>Not every ending is precomputed.</strong> The set covers the vital-article lists; any other article in either wiki can be requested from the probe and is usually ready in seconds.</li>
         </ul>
       </article>
 

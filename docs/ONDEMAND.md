@@ -1,150 +1,182 @@
 # On-demand ending requests
 
-The precomputed tables cover 10,029 endings.  Any other namespace-0 English
-Wikipedia article can be requested from the site.  This page describes how the
-request queue works, how the fast local worker and the GitHub Actions fallback
-coordinate, and how to operate the worker.
+The precomputed tables cover **10,029 English** and **9,391 Polish** endings.
+Any other namespace-0 article in either wiki can be requested from the site.
+This page describes how the request queue works, how the fast local worker and
+the GitHub Actions fallback coordinate, and how to operate both workers.
+
+The probe asks **both wikis by default**.  A title found in one wiki but missing
+from the other is still valid: the site omits the unavailable result and offers
+the on-demand request only for the wiki that actually has the article.
 
 ## The queue is GitHub issues
 
 When a title has no table, the site opens a pre-filled issue titled
-`[ending] Article title`.  Anyone with a GitHub account can submit one.  The
-issue body contains a `Request ID` and a `Requested from` URL so the worker can
-link back to the probe.
+`[ending] Article title`.  The body starts with a `Wiki: en` or `Wiki: pl` line,
+followed by a `Request ID` and a `Requested from` URL.  Anyone with a GitHub
+account can submit one.
 
 The queue is the set of **open** issues whose titles start with `[ending]`.
-A request is closed when its table is published, when the title is invalid, or
-when the request fails.
+The worker for a wiki only looks at issues with that wiki's body marker; a
+request for one graph can never be computed against the other.  Each request is
+closed when its table is published, when the title is invalid, or when the
+request fails.
+
+Requests created before Polish support have no `Wiki:` line and are treated as
+English.  `[ending pl] Article` is also accepted for compatibility, but the web
+site always uses `[ending]` plus the body marker so the `issues.opened` workflow
+trigger matches.
 
 ## Rate limit
 
-`scripts/ondemand_queue.py` enforces, per GitHub author:
+`scripts/ondemand_queue.py` enforces, per GitHub author across both wikis:
 
 - **one submission every 10 seconds**, measured between issue creation times;
 - **at most three open requests** at a time.
 
 The site also keeps a 10-second client-side cooldown, but the server-side check
-is authoritative: a user cannot bypass it by opening issues directly or by
-submitting while the worker is offline.
+is authoritative: a user cannot bypass it by opening issues directly, by
+switching wikis, or by submitting while the worker is offline.
 
 Cooldown violations are deferred rather than discarded: the worker sleeps for
 the remaining seconds and then computes the request.  Too many open requests
 are closed with an explanatory comment.
 
-## Fast path: the local worker
+## Fast path: the local workers
 
-The worker runs on the machine that already has `graph/` and the compiled
-`wtb` binary.  It polls the issue queue every five seconds, claims an issue with
-the `ondemand-processing` label, resolves the title, computes the reverse BFS,
-uploads the table, updates `ondemand/index.json`, comments the live probe URL,
-and closes the issue.
+Two workers run on the machine that already has the graphs and the compiled
+`wtb` binary.  The English worker maps `graph/`, the Polish worker maps
+`pl/graph/`.  Each polls the issue queue every five seconds, claims an issue
+with the `ondemand-processing` label, resolves the title against that wiki's
+snapshot, computes the reverse BFS, uploads the table, updates the wiki's
+on-demand index, comments the live probe URL, and closes the issue.
 
 Typical timings on the current laptop:
 
-| Step | Time |
-|---|---:|
-| Resolve title | < 0.2 s |
-| Reverse BFS (7.26M nodes) | ~4 s |
-| Upload `.wtd` + JSON (1.2 MB) | 3–8 s |
-| Merge `ondemand/index.json` | < 1 s |
-| **Issue created → closed** | **8–15 s** |
+| Step | English | Polish |
+|---|---:|---:|
+| Resolve title | < 0.2 s | < 0.2 s |
+| Reverse BFS | ~4–8 s | **~1 s** |
+| Upload `.wtd` + JSON | 3–8 s | 3–8 s |
+| Merge the on-demand index | < 1 s | < 1 s |
+| **Issue created → closed** | **8–15 s** | **4–10 s** |
 
-The worker only needs reverse edges.  `wtb gen` opens `reverse.bin`,
+The workers only need reverse edges.  `wtb gen` opens `reverse.bin`,
 `titles.bin`, `all_titles.bin`, and `pageids.bin`; `forward.bin` is not mapped.
-That cut a single-table BFS from about 7.5 s to 3.9 s on this machine and let the
-Actions cache shrink from 6.2 GB to 3.5 GB.
+That cut a single English table BFS from about 7.5 s to 3.9 s on this machine and
+let the Actions cache shrink from 6.2 GB to 3.5 GB.
 
 ### Control script
 
-The service is a **systemd user unit**, so no root is required.  Linger is
-enabled for the account, which means it keeps running while the user is logged
+The services are **systemd user units**, so no root is required.  Linger is
+enabled for the account, which means they keep running while the user is logged
 out as long as the machine is on.
 
 ```sh
-./ondemand install     # write ~/.config/systemd/user/wikipedia-ondemand.service
-./ondemand enable      # start now and at login
-./ondemand start       # start without enabling
-./ondemand stop        # stop and mark the heartbeat offline
+./ondemand install     # write both units under ~/.config/systemd/user/
+./ondemand enable      # start both now and at login
+./ondemand start       # start both without enabling
+./ondemand stop        # stop both and mark both heartbeats offline
 ./ondemand restart
-./ondemand status      # service state, heartbeat, and open queue
-./ondemand logs        # journalctl --user -u wikipedia-ondemand -f
-./ondemand queue       # list open requests
-./ondemand run         # foreground worker (Ctrl-C to stop)
-./ondemand once        # drain the queue once, then exit
+./ondemand status      # service state, both heartbeats, and the queue
+./ondemand logs        # journalctl --user -u wikipedia-ondemand -u wikipedia-ondemand-pl -f
+./ondemand queue       # list open requests with EN/PL markers
+./ondemand run         # both workers in the foreground (Ctrl-C to stop)
+./ondemand once        # drain both queues once, then exit
 ```
 
 Requirements for the worker account:
 
 - `gh` authenticated with permission to edit issues in the repository;
 - `hf` (or `HF_TOKEN`) authenticated with write access to the dataset;
-- `graph/` for the current snapshot and a built `./wtb`;
+- `graph/` and `pl/graph/` for the current snapshots, plus a built `./wtb`;
 - Python 3.10+ with `huggingface_hub`.
 
-Stop the worker before replacing `graph/` during a snapshot rebuild:
+Stop both workers before replacing either graph during a snapshot rebuild:
 
 ```sh
 ./ondemand stop
-scripts/rebuild_snapshot.sh 20261201 2026-11-01
+scripts/rebuild_snapshot.sh 20261201 2026-11-01     # English
+scripts/rebuild_pl_snapshot.sh 20261201 2026-11-01  # Polish, when present
 ./ondemand start
 ```
 
-## Heartbeat and the Actions fallback
+## Heartbeats and the Actions fallback
 
-The worker writes a small JSON document to the repository variable
-`ONDEMAND_WORKER` at most once a minute:
+Each worker writes a small JSON document to its repository variable at most once
+a minute:
+
+- English: `ONDEMAND_WORKER`
+- Polish: `ONDEMAND_WORKER_PL`
 
 ```json
 {
   "version": 1,
-  "seen": "2026-12-03T16:00:00Z",
+  "seen": "2026-12-07T06:20:57Z",
+  "wiki": "pl",
   "state": "online",
   "queue": 0,
   "host": "laptop",
   "pid": 12345,
-  "last_title": "Bicerin",
-  "last_seconds": 12.2
+  "last_title": "Frytki",
+  "last_seconds": 8.2
 }
 ```
 
-The Actions workflow reads `vars.ONDEMAND_WORKER`.  It skips compute when the
-state is `online` and the heartbeat is at most **180 seconds** old.  Otherwise
-it takes over:
+The Actions workflow runs one matrix job per wiki and reads that wiki's
+heartbeat.  It skips compute when the state is `online` and the heartbeat is at
+most **180 seconds** old.  Otherwise it takes over:
 
-- on an `issues.opened` event, it drains the queue;
-- every 10 minutes on a schedule, it checks again and drains any backlog;
-- on `workflow_dispatch`, it always runs, even if the local worker is online.
+- on an `issues.opened` event, for the issue's wiki only;
+- every 10 minutes on a schedule, for any wiki with queued requests;
+- on `workflow_dispatch`, for the selected wiki, even if the local worker is
+  online.
 
-The fallback restores a **reverse-only** Actions cache keyed by snapshot date
-(`graph-rev-<date>-v2`).  It downloads `meta.txt`, `all_titles.bin`,
-`titles.bin`, `pageids.bin`, and `reverse.bin` if the cache misses, builds
-`wtb`, and then runs the same `ondemand_worker.py --drain` loop.  A stale
+The fallback restores a **reverse-only** Actions cache keyed by wiki and
+snapshot date:
+
+- English: `graph-rev-en-<date>-v2`
+- Polish: `graph-rev-pl-<date>-v2`
+
+On a cache miss it downloads `meta.txt`, `all_titles.bin`, `titles.bin`,
+`pageids.bin`, and `reverse.bin` from that wiki's Hugging Face graph directory,
+checks the article count against the wiki manifest, builds `wtb`, and then runs
+the same `ondemand_worker.py --drain --wiki <wiki>` loop.  A stale
 `ondemand-processing` label older than 15 minutes can be taken over, so a
 crashed worker does not strand an issue.
 
-If the worker is stopped cleanly, `./ondemand stop` writes an `offline`
-heartbeat immediately, so the next issue triggers the fallback without waiting
-for the 180-second timeout.  If the machine sleeps or the process is killed, the
-heartbeat simply goes stale.
+If a worker is stopped cleanly, `./ondemand stop` writes an `offline` heartbeat
+for both wikis immediately, so the next issue triggers the fallback without
+waiting for the 180-second timeout.  If the machine sleeps or a process is
+killed, that heartbeat simply goes stale.
 
 ## Publishing and index concurrency
 
 `scripts/ondemand_publish.py` is shared by both paths:
 
-1. build an index entry from the generated `.json`;
+1. build an index entry from the generated `.json`, including its wiki;
 2. upload the `.wtd` and `.json` in one commit (unique filenames);
-3. re-read `ondemand/index.json`, merge the entry, and commit with the current
+3. re-read that wiki's index, merge the entry, and commit with the current
    dataset head as `parent_commit`;
 4. retry on a head conflict.
 
-If another writer already published the same ending, the existing entry wins
-and the issue still closes successfully.  The index is small JSON; the table
-payload is the only large file.
+The dataset layout is:
+
+| Wiki | Tables and metadata | Index |
+|---|---|---|
+| English | `ondemand/` | `ondemand/index.json` |
+| Polish | `pl/ondemand/` | `pl/ondemand/index.json` |
+
+The two indexes are deliberately separate: node ids are local to each graph and
+must never be mixed.  If another writer already published the same ending, the
+existing entry wins and the issue still closes successfully.  The index is
+small JSON; the table payload is the only large file.
 
 ## Labels
 
 | Label | Meaning |
 |---|---|
-| `ondemand-processing` | claimed by the worker or fallback |
+| `ondemand-processing` | claimed by a worker or the fallback |
 | `ondemand-done` | table published and issue closed |
 | `ondemand-failed` | invalid title or compute/upload failure |
 
@@ -156,15 +188,18 @@ A stale `ondemand-processing` label is removed automatically after 15 minutes.
   explanation and `ondemand-failed`.
 - Compute or upload error: the issue is closed with the error and
   `ondemand-failed`; the user can resubmit.
-- If the worker dies mid-claim, the Actions fallback or the next worker start
+- If a worker dies mid-claim, the Actions fallback or the next worker start
   takes over after the stale-claim timeout.
 - If GitHub or Hugging Face is temporarily unavailable, the request stays
   queued; the worker retries on its next poll.
+- If a title exists in one wiki but not the other, the probe shows only the
+  available result; the request card is shown only for the wiki where the title
+  exists.
 
 ## Security notes
 
 - The worker only executes a fixed command (`wtb gen`) with a title that has
-  been resolved against the graph.  Issue bodies are never executed.
+  been resolved against the selected graph.  Issue bodies are never executed.
 - Titles are limited to 200 characters, control characters are rejected, and
   only namespace-0 articles resolve.
 - The GitHub issue author is the rate-limit identity.  Creating issues requires

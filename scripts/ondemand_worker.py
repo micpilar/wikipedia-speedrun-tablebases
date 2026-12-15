@@ -43,7 +43,8 @@ import ondemand_index as oi  # noqa: E402
 import ondemand_publish as publish_mod  # noqa: E402
 import ondemand_queue as q  # noqa: E402
 
-WORKER_VARIABLE = "ONDEMAND_WORKER"
+WORKER_VARIABLES = {"en": "ONDEMAND_WORKER", "pl": "ONDEMAND_WORKER_PL"}
+WIKI_NAMES = {"en": "English", "pl": "Polish"}
 DEFAULT_REPO = "micpilar/wikipedia-speedrun-tablebases"
 DEFAULT_DATASET = "micpilar/wikipedia-speedrun-tablebases"
 DEFAULT_SITE = "https://micpilar.github.io/wikipedia-speedrun-tablebases"
@@ -76,10 +77,13 @@ def parse_meta(path: Path) -> dict[str, str]:
     return meta
 
 
-def probe_url(site: str, title: str, start: str = "") -> str:
-    url = f"{site}/#/probe?end={quote(title, safe='')}"
+def probe_url(site: str, title: str, start: str = "", wiki: str = "en") -> str:
+    query = "?wiki=pl" if wiki == "pl" else ""
+    url = f"{site}/{query}#/probe?end={quote(title, safe='')}"
     if start:
         url += f"&start={quote(start, safe='')}"
+    if wiki != "en":
+        url += f"&scope={quote(wiki, safe='')}"
     return url
 
 
@@ -89,6 +93,11 @@ class Worker:
         self.repo = args.repo
         self.dataset = args.dataset
         self.site = args.site.rstrip("/")
+        self.wiki = getattr(args, "wiki", "en")
+        if self.wiki not in WORKER_VARIABLES:
+            raise SystemExit(f"ondemand_worker: unknown wiki: {self.wiki}")
+        self.wiki_name = WIKI_NAMES[self.wiki]
+        self.heartbeat_variable = WORKER_VARIABLES[self.wiki]
         self.graph = Path(args.graph).resolve()
         self.wtb = Path(args.wtb).resolve()
         self.poll = max(1, args.poll)
@@ -112,6 +121,7 @@ class Worker:
         return {
             "version": 1,
             "seen": utc_stamp(),
+            "wiki": self.wiki,
             "state": state,
             "queue": self.queue_len,
             "host": socket.gethostname(),
@@ -127,7 +137,7 @@ class Worker:
         if not force and now - self._last_heartbeat < 60:
             return
         payload = json.dumps(self.worker_state(state), ensure_ascii=False)
-        ok = q.set_variable(self.repo, WORKER_VARIABLE, payload)
+        ok = q.set_variable(self.repo, self.heartbeat_variable, payload)
         self._last_heartbeat = now
         if not ok and not self._heartbeat_warned:
             log("warning: cannot update the worker heartbeat variable")
@@ -167,9 +177,11 @@ class Worker:
 
     def fetch_index(self) -> dict:
         try:
-            return publish_mod.read_index(self.dataset)
+            return publish_mod.read_index(self.dataset, wiki=self.wiki)
         except Exception as exc:
-            raise RetryLater(f"cannot read ondemand/index.json: {exc}") from exc
+            raise RetryLater(
+                f"cannot read {publish_mod.index_path(self.wiki)}: {exc}"
+            ) from exc
 
     def existing(self, index: dict, title: str, idx: int, dump_date: str) -> dict | None:
         entry = oi.find_entry(index, title, dump_date)
@@ -252,7 +264,9 @@ class Worker:
         index = self.fetch_index()
         found = self.existing(index, canonical, idx, dump_date)
         if found:
-            url = probe_url(self.site, found["title"], req.get("start_title", ""))
+            url = probe_url(
+                self.site, found["title"], req.get("start_title", ""), self.wiki
+            )
             q.comment(
                 self.repo,
                 issue,
@@ -274,6 +288,7 @@ class Worker:
                 str(issue),
                 requested,
                 dump_date,
+                wiki=self.wiki,
             )
         finally:
             for path in (wtd, meta):
@@ -289,7 +304,9 @@ class Worker:
         elapsed = time.monotonic() - started
         self.last_title = entry["title"]
         self.last_seconds = elapsed
-        url = probe_url(self.site, entry["title"], req.get("start_title", ""))
+        url = probe_url(
+            self.site, entry["title"], req.get("start_title", ""), self.wiki
+        )
         lines = [
             f"Computed the table for **{entry['title']}** in {elapsed:.1f}s "
             f"({bfs_seconds:.1f}s BFS, node {entry['idx']}).",
@@ -359,7 +376,7 @@ class Worker:
             q.comment(
                 self.repo,
                 issue,
-                f"**{req['ending']}** is not a namespace-0 English Wikipedia article "
+                f"**{req['ending']}** is not a namespace-0 {self.wiki_name} Wikipedia article "
                 f"in the current snapshot. Check the spelling and try the exact article title.",
             )
             q.close(self.repo, issue)
@@ -400,7 +417,9 @@ class Worker:
                     {
                         "entry": found,
                         "created": False,
-                        "url": probe_url(self.site, found["title"]),
+                        "url": probe_url(
+                            self.site, found["title"], wiki=self.wiki
+                        ),
                     },
                     ensure_ascii=False,
                 )
@@ -410,7 +429,9 @@ class Worker:
         wtd, meta, bfs_seconds = self.compute(canonical, dump_date)
         try:
             if self.args.dry_run:
-                entry = oi.make_entry(str(wtd), str(meta), request_id, "", ending)
+                entry = oi.make_entry(
+                    str(wtd), str(meta), request_id, "", ending, self.wiki
+                )
                 print(
                     json.dumps(
                         {
@@ -419,7 +440,9 @@ class Worker:
                             "dry_run": True,
                             "bfs_seconds": round(bfs_seconds, 2),
                             "seconds": round(time.monotonic() - started, 2),
-                            "url": probe_url(self.site, entry["title"]),
+                            "url": probe_url(
+                                self.site, entry["title"], wiki=self.wiki
+                            ),
                         },
                         ensure_ascii=False,
                     )
@@ -433,6 +456,7 @@ class Worker:
                 "",
                 ending,
                 dump_date,
+                wiki=self.wiki,
             )
         finally:
             for path in (wtd, meta):
@@ -454,7 +478,9 @@ class Worker:
                     "created": created,
                     "bfs_seconds": round(bfs_seconds, 2),
                     "seconds": round(elapsed, 2),
-                    "url": probe_url(self.site, entry["title"]),
+                    "url": probe_url(
+                        self.site, entry["title"], wiki=self.wiki
+                    ),
                 },
                 ensure_ascii=False,
             )
@@ -472,7 +498,11 @@ class Worker:
                     break
                 self.heartbeat()
                 try:
-                    requests = q.list_open_requests(self.repo)
+                    requests = [
+                        r
+                        for r in q.list_open_requests(self.repo)
+                        if r.get("wiki") == self.wiki
+                    ]
                 except Exception as exc:
                     log(f"cannot list requests: {exc}")
                     if not self.args.loop:
@@ -504,7 +534,8 @@ class Worker:
 
 
 def check_worker(args: argparse.Namespace) -> int:
-    raw = os.environ.get("WTB_WORKER_JSON", "")
+    env_name = "WTB_WORKER_JSON_PL" if args.wiki == "pl" else "WTB_WORKER_JSON"
+    raw = os.environ.get(env_name, "")
     force = os.environ.get("WTB_FORCE_FALLBACK", "").lower() in ("1", "true", "yes")
     state = "unknown"
     age = 10**9
@@ -525,10 +556,12 @@ def check_worker(args: argparse.Namespace) -> int:
 
 
 def heartbeat_offline(args: argparse.Namespace) -> int:
+    wiki = getattr(args, "wiki", "en")
     payload = json.dumps(
         {
             "version": 1,
             "seen": utc_stamp(),
+            "wiki": wiki,
             "state": "offline",
             "queue": 0,
             "host": socket.gethostname(),
@@ -536,7 +569,11 @@ def heartbeat_offline(args: argparse.Namespace) -> int:
         },
         ensure_ascii=False,
     )
-    return 0 if q.set_variable(args.repo, WORKER_VARIABLE, payload) else 1
+    return (
+        0
+        if q.set_variable(args.repo, WORKER_VARIABLES[wiki], payload)
+        else 1
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -544,7 +581,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--repo", default=DEFAULT_REPO)
     p.add_argument("--dataset", default=DEFAULT_DATASET)
     p.add_argument("--site", default=DEFAULT_SITE)
-    p.add_argument("--graph", default="graph")
+    p.add_argument("--wiki", default="en", choices=["en", "pl"])
+    p.add_argument("--graph", default="")
     p.add_argument("--wtb", default="./wtb")
     p.add_argument("--poll", type=int, default=5)
     p.add_argument("--cooldown", type=int, default=10)
@@ -566,6 +604,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if not args.graph:
+        args.graph = "pl/graph" if args.wiki == "pl" else "graph"
     if args.check_worker:
         return check_worker(args)
     if args.heartbeat_offline:

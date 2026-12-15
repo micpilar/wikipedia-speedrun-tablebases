@@ -1,12 +1,13 @@
 name: Compute on-demand ending
 
 # The fast path is the maintainer's laptop worker (see scripts/ondemand_worker.py
-# and ./ondemand).  This workflow is the fallback: it runs when that worker's
-# heartbeat is stale, or when a maintainer dispatches a title manually.
+# and ./ondemand).  This workflow is the fallback for both English and Polish:
+# it runs when that wiki's worker heartbeat is stale, or on workflow_dispatch.
 #
 # Anyone with a GitHub account can open an "[ending] Article" issue from the
-# site.  Requests are serialized and each author is limited to one submission
-# every 10 seconds by scripts/ondemand_queue.py.
+# site.  The body carries "Wiki: en" or "Wiki: pl".  Requests are serialized and
+# each author is limited to one submission every 10 seconds by
+# scripts/ondemand_queue.py.
 
 on:
   issues:
@@ -19,6 +20,14 @@ on:
         description: "Article title exactly as it appears on Wikipedia"
         required: true
         type: string
+      wiki:
+        description: "Wikipedia language"
+        required: true
+        default: en
+        type: choice
+        options:
+          - en
+          - pl
 
 permissions:
   contents: read
@@ -38,94 +47,188 @@ jobs:
     if: >
       github.event_name != 'issues' ||
       (github.event.issue != null &&
-       startsWith(github.event.issue.title, '[ending]'))
+       startsWith(github.event.issue.title, '[ending'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        wiki: [en, pl]
     steps:
+      - name: Decide whether this wiki has work
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          INPUT_WIKI: ${{ github.event.inputs.wiki }}
+          MATRIX_WIKI: ${{ matrix.wiki }}
+        run: |
+          set -euo pipefail
+          WIKI="$MATRIX_WIKI"
+          RUN=true
+          if [ "$EVENT" = "issues" ]; then
+            BODY_WIKI=$(printf '%s' "$ISSUE_BODY" | tr '[:upper:]' '[:lower:]' | sed -n 's/.*wiki:[[:space:]]*\(en\|pl\).*/\1/p' | head -1)
+            TITLE_WIKI=$(printf '%s' "$ISSUE_TITLE" | tr '[:upper:]' '[:lower:]' | sed -n 's/^\[ending[[:space:]]*\(en\|pl\)\].*/\1/p')
+            ISSUE_WIKI="${BODY_WIKI:-${TITLE_WIKI:-en}}"
+            [ "$ISSUE_WIKI" = "$WIKI" ] || RUN=false
+          elif [ "$EVENT" = "workflow_dispatch" ]; then
+            [ "$INPUT_WIKI" = "$WIKI" ] || RUN=false
+          else
+            COUNT=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
+              --json title,body | python3 - "$WIKI" <<'PY'
+          import json
+          import re
+          import sys
+
+          wanted = sys.argv[1]
+          count = 0
+          for item in json.load(sys.stdin):
+              title = item.get("title", "")
+              match = re.match(r"\[ending(?:\s+(en|pl))?\]", title, re.I)
+              if not match:
+                  continue
+              body = item.get("body") or ""
+              explicit = re.search(r"^\s*Wiki:\s*(en|pl)\b", body, re.I | re.M)
+              wiki = (explicit.group(1) if explicit else match.group(1) or "en").lower()
+              if wiki == wanted:
+                  count += 1
+          print(count)
+          PY
+          )
+            [ "$COUNT" -gt 0 ] || RUN=false
+          fi
+          echo "wiki=$WIKI" >> "$GITHUB_OUTPUT"
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "$WIKI: run=$RUN"
+
       - uses: actions/checkout@v4
+        if: steps.decide.outputs.run == 'true'
 
       - name: Read snapshot date
         id: snapshot
+        if: steps.decide.outputs.run == 'true'
+        env:
+          WIKI: ${{ steps.decide.outputs.wiki }}
         run: |
-          DUMP_DATE=$(python3 -c 'import json; print(json.loads(open("index/metadata.jsonl").readline())["dump_date"])')
+          set -euo pipefail
+          if [ "$WIKI" = "pl" ]; then
+            curl -fsSL --retry 3 -o /tmp/pl-manifest.json "$DATA_BASE/pl/manifest.json"
+            DUMP_DATE=$(python3 -c 'import json; print(json.load(open("/tmp/pl-manifest.json"))["snapshot"])')
+            ARTICLES=$(python3 -c 'import json; print(json.load(open("/tmp/pl-manifest.json"))["articles"])')
+            GRAPH_DIR=pl/graph
+            GRAPH_BASE=$DATA_BASE/pl/graph
+          else
+            DUMP_DATE=$(python3 -c 'import json; print(json.loads(open("index/metadata.jsonl").readline())["dump_date"])')
+            ARTICLES=$(awk -F'\t' 'NR==2 {print $5 + $6}' index/endings.tsv)
+            GRAPH_DIR=graph
+            GRAPH_BASE=$DATA_BASE/graph
+          fi
           test -n "$DUMP_DATE"
+          test -n "$ARTICLES"
           echo "dump_date=$DUMP_DATE" >> "$GITHUB_OUTPUT"
+          echo "articles=$ARTICLES" >> "$GITHUB_OUTPUT"
+          echo "graph_dir=$GRAPH_DIR" >> "$GITHUB_OUTPUT"
+          echo "graph_base=$GRAPH_BASE" >> "$GITHUB_OUTPUT"
 
       - name: Check local worker
         id: worker
+        if: steps.decide.outputs.run == 'true'
         env:
-          WTB_WORKER_JSON: ${{ vars.ONDEMAND_WORKER }}
+          WIKI: ${{ steps.decide.outputs.wiki }}
+          WORKER_EN: ${{ vars.ONDEMAND_WORKER }}
+          WORKER_PL: ${{ vars.ONDEMAND_WORKER_PL }}
           WTB_FORCE_FALLBACK: ${{ github.event_name == 'workflow_dispatch' }}
-        run: python3 scripts/ondemand_worker.py --check-worker
+        run: |
+          set -euo pipefail
+          if [ "$WIKI" = "pl" ]; then
+            export WTB_WORKER_JSON_PL="$WORKER_PL"
+          else
+            export WTB_WORKER_JSON="$WORKER_EN"
+          fi
+          CHECK=$(python3 scripts/ondemand_worker.py --check-worker --wiki "$WIKI")
+          printf '%s\n' "$CHECK"
+          ALIVE=$(printf '%s\n' "$CHECK" | sed -n 's/^alive=//p' | head -1)
+          echo "alive=$ALIVE" >> "$GITHUB_OUTPUT"
 
       - name: Restore reverse-only graph cache
         id: graph-cache
-        if: steps.worker.outputs.alive != 'true'
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'
         uses: actions/cache/restore@v4
         with:
-          path: graph
-          key: graph-rev-${{ steps.snapshot.outputs.dump_date }}-v2
+          path: ${{ steps.snapshot.outputs.graph_dir }}
+          key: graph-rev-${{ steps.decide.outputs.wiki }}-${{ steps.snapshot.outputs.dump_date }}-v2
 
       - name: Download reverse-only graph
-        if: steps.worker.outputs.alive != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
+        env:
+          GRAPH_DIR: ${{ steps.snapshot.outputs.graph_dir }}
+          GRAPH_BASE: ${{ steps.snapshot.outputs.graph_base }}
+          EXPECTED: ${{ steps.snapshot.outputs.articles }}
         run: |
           set -euo pipefail
-          mkdir -p graph
+          mkdir -p "$GRAPH_DIR"
           printf '%s\n' meta.txt all_titles.bin titles.bin pageids.bin reverse.bin |
             xargs -P 3 -I{} sh -c '
               echo "downloading graph/$1"
-              curl -fL --retry 5 --retry-delay 3 -o "graph/$1" "$2/graph/$1"
-            ' _ {} "$DATA_BASE"
-          test -s graph/meta.txt
-          test -s graph/reverse.bin
-          EXPECTED=$(awk -F'\t' 'NR==2 {print $5 + $6}' index/endings.tsv)
-          ACTUAL=$(awk '$1 == "articles" {print $2}' graph/meta.txt)
-          echo "graph articles: $ACTUAL (index expects $EXPECTED)"
+              curl -fL --retry 5 --retry-delay 3 -o "$GRAPH_DIR/$1" "$GRAPH_BASE/$1"
+            ' _ {}
+          test -s "$GRAPH_DIR/meta.txt"
+          test -s "$GRAPH_DIR/reverse.bin"
+          ACTUAL=$(awk '$1 == "articles" {print $2}' "$GRAPH_DIR/meta.txt")
+          echo "graph articles: $ACTUAL (manifest expects $EXPECTED)"
           test -n "$EXPECTED"
           test "$ACTUAL" = "$EXPECTED"
 
       - name: Save reverse-only graph cache
-        if: steps.worker.outputs.alive != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: graph
-          key: graph-rev-${{ steps.snapshot.outputs.dump_date }}-v2
+          path: ${{ steps.snapshot.outputs.graph_dir }}
+          key: graph-rev-${{ steps.decide.outputs.wiki }}-${{ steps.snapshot.outputs.dump_date }}-v2
 
       - name: Install build dependencies
-        if: steps.worker.outputs.alive != 'true'
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libzstd-dev zlib1g-dev libomp-dev
           python3 -m pip install --upgrade huggingface_hub
 
       - name: Build wtb
-        if: steps.worker.outputs.alive != 'true'
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'
         run: make -j"$(nproc)"
 
       - name: Process queue
-        if: steps.worker.outputs.alive != 'true'
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           ENDING: ${{ github.event.inputs.ending }}
           RUN_ID: ${{ github.run_id }}
+          WIKI: ${{ steps.decide.outputs.wiki }}
+          GRAPH_DIR: ${{ steps.snapshot.outputs.graph_dir }}
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             python3 scripts/ondemand_worker.py \
               --ending "$ENDING" \
+              --wiki "$WIKI" \
+              --graph "$GRAPH_DIR" \
               --request-id "dispatch-$RUN_ID" \
               --no-heartbeat
           else
             python3 scripts/ondemand_worker.py \
               --drain \
+              --wiki "$WIKI" \
+              --graph "$GRAPH_DIR" \
               --max-seconds 2100 \
               --stale-claim 900 \
               --no-heartbeat
           fi
 
       - name: Report fallback failure
-        if: failure() && github.event_name == 'issues'
+        if: failure() && github.event_name == 'issues' && steps.decide.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE: ${{ github.event.issue.number }}

@@ -44,17 +44,17 @@ The same static probe serves both wikis with an **EN / PL** switch and a
 | Source dumps | `page`, `redirect`, `linktarget`, `pagelinks` (MD5-verified, both wikis) |
 | Code | [github.com/micpilar/wikipedia-speedrun-tablebases](https://github.com/micpilar/wikipedia-speedrun-tablebases) |
 | Live probe | [micpilar.github.io/wikipedia-speedrun-tablebases](https://micpilar.github.io/wikipedia-speedrun-tablebases/) |
-| Static mirror | [huggingface.co/spaces/micpilar/wikipedia-speedrun-probe](https://huggingface.co/spaces/micpilar/wikipedia-speedrun-probe) |
+| Static mirror | [micpilar-wikipedia-speedrun-probe.static.hf.space](https://micpilar-wikipedia-speedrun-probe.static.hf.space/) |
 | Format spec | [docs/FORMAT.md](https://github.com/micpilar/wikipedia-speedrun-tablebases/blob/main/docs/FORMAT.md) |
 
 The browser probe runs entirely client-side: it fetches one table (about 1.2 MB
 for English, 0.3 MB for Polish), decompresses it with zstd in JavaScript, and
 reconstructs the shortest path by walking the forward link graph. No query server
-is involved. Any other **English** Wikipedia article can be requested from the
-site: the local worker (or the GitHub Actions fallback) runs the same reverse BFS,
-uploads the new table under `ondemand/`, and the page picks it up automatically.
-The Polish release ships its precomputed endings only; Polish on-demand is disabled
-for now.
+is involved. Any other article in **either wiki** can be requested from the site:
+the matching local worker (or the GitHub Actions fallback) runs the same reverse
+BFS, uploads the new table under `ondemand/` for English or `pl/ondemand/` for
+Polish, and the page picks it up automatically. The two indexes are separate so
+node ids never mix.
 
 The English site can compare the current snapshot with the previous one:
 `compare.json.gz` carries the summary, and one small `.wdx` file per ending carries
@@ -240,8 +240,9 @@ no inlinks in this snapshot, so their own tables reach only the ending itself;
 random runs exclude them as destinations.
 
 Any article can be an ending. The code's `wtb gen` command resolves the title,
-runs a reverse BFS, and writes a new `.wtd` in seconds. The published English
-site's on-demand queue is open to everyone; Polish on-demand is not enabled yet.
+runs a reverse BFS, and writes a new `.wtd` in seconds. The published site's
+on-demand queue is open to everyone in both English and Polish, with one request
+per 10 seconds per GitHub author.
 
 ## Verification
 

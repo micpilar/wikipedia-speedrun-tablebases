@@ -8,7 +8,7 @@ ending?** This repository answers that exactly, for **10,029 English** and
 [![WikiSpeed Tablebases](web/og.png)](https://micpilar.github.io/wikipedia-speedrun-tablebases/)
 
 **Live probe:** [micpilar.github.io/wikipedia-speedrun-tablebases](https://micpilar.github.io/wikipedia-speedrun-tablebases/) ·
-**Mirror:** [HF Static Space](https://huggingface.co/spaces/micpilar/wikipedia-speedrun-probe) ·
+**Mirror:** [HF Static Space](https://micpilar-wikipedia-speedrun-probe.static.hf.space/) ·
 **Data:** [Hugging Face dataset](https://huggingface.co/datasets/micpilar/wikipedia-speedrun-tablebases) ·
 **Code:** [GitHub](https://github.com/micpilar/wikipedia-speedrun-tablebases)
 
@@ -26,8 +26,8 @@ distances side by side.
 
 **Scope:** this release covers namespace-0 articles in English and Polish
 Wikipedia. Other language editions and other MediaWiki projects are not included;
-each would need its own dump, graph build and table set. The English wiki keeps its
-on-demand queue; the Polish release ships precomputed endings only.
+each would need its own dump, graph build and table set. Both wikis share the same
+on-demand queue, with one worker per graph and separate indexes.
 
 | | English | Polish |
 |---|---:|---:|
@@ -262,9 +262,10 @@ static, dependency-free browser application:
 - supports shareable hash URLs such as
   `#/probe?start=Pizza&end=Moon&seed=1` and
   `?wiki=pl#/probe?start=Polska&end=Perm`;
-- offers on-demand tables for any other **English** Wikipedia article (see below).
-  Polish has no on-demand queue in this release; its Random view always picks a
-  precomputed ending, so every generated run is solvable.
+- offers on-demand tables for any other article in **either wiki** (see below);
+  the probe asks both by default and the **EN+PL / EN / PL** control narrows it;
+- omits a wiki when the title does not exist there and offers the request card
+  only where it does, so a missing translation never produces a broken result.
 
 There is no probe backend. All distance and path queries happen on the client. The
 data shards are served from the Hugging Face dataset with CORS enabled.
@@ -302,46 +303,49 @@ recorded with a `PerformanceObserver` for `longtask`.
 
 ### On-demand endings
 
-The 10,029 English precomputed endings cover the vital-article lists, but the
-English graph can answer any namespace-0 article. When a requested ending has no
-table, the site offers a pre-filled GitHub issue. **Anyone with a GitHub account
-can submit one**; requests are serialized and limited to one per 10 seconds per
-author (and at most three open requests). The queue is **English-only**; the
-Polish release ships 9,391 precomputed endings and hides the request controls.
+The 10,029 English and 9,391 Polish precomputed endings cover the vital-article
+lists, but either graph can answer any namespace-0 article. When a requested
+ending has no table, the site offers a pre-filled GitHub issue with a `Wiki: en`
+or `Wiki: pl` line. **Anyone with a GitHub account can submit one**; requests are
+serialized and limited to one per 10 seconds per author across both wikis (and at
+most three open requests). The issue title stays `[ending] Title`, so the Actions
+trigger is the same for both.
 
-The fast path is a worker on the machine that already has `graph/` and `wtb`:
+The fast path is a worker on the machine that already has `graph/`, `pl/graph/`
+and `wtb`. Two systemd units run side by side:
 
-1. it claims the issue and resolves the title against the current snapshot;
-2. it runs the same reverse BFS used for the snapshot (about 4 seconds);
-3. it uploads the `.wtd` and its JSON metadata to `ondemand/` on Hugging Face;
-4. it merges the new entry into `ondemand/index.json`;
+1. the wiki's worker claims its issue and resolves the title against that snapshot;
+2. it runs the same reverse BFS used for the snapshot (about 4–8 s English, about 1 s Polish);
+3. it uploads the `.wtd` and its JSON metadata to `ondemand/` or `pl/ondemand/` on Hugging Face;
+4. it merges the new entry into that wiki's `index.json`;
 5. it comments the live probe URL on the issue and closes it.
 
-A typical local round trip is **8–15 seconds**, mostly upload time. The worker
-publishes a heartbeat to the repository variable `ONDEMAND_WORKER`. If the
-heartbeat is older than three minutes, the
-[`ondemand`](.github/workflows/ondemand.yml) workflow takes over on GitHub
-Actions. The fallback restores a **reverse-only** graph cache (3.5 GB instead of
-6.2 GB) and drains the queue; it is slower because it must restore the graph and
-build `wtb` first.
+A typical local round trip is **8–15 seconds** in English and **4–10 seconds** in
+Polish, mostly upload time. Each worker publishes its own heartbeat
+(`ONDEMAND_WORKER`, `ONDEMAND_WORKER_PL`). If a heartbeat is older than three
+minutes, the matrixed [`ondemand`](.github/workflows/ondemand.yml) workflow takes
+over on GitHub Actions for that wiki. The fallback restores a **reverse-only**
+graph cache keyed by wiki (3.5 GB English) and drains the queue; it is slower
+because it must restore the graph and build `wtb` first.
 
-The worker is a systemd user service with a small control script:
+The workers are systemd user services with a small control script:
 
 ```sh
-./ondemand install     # write ~/.config/systemd/user/wikipedia-ondemand.service
-./ondemand enable      # start now and at login
-./ondemand status      # service, heartbeat, and queue
-./ondemand logs        # follow the journal
-./ondemand stop        # stop and mark the heartbeat offline
+./ondemand install     # write both units under ~/.config/systemd/user/
+./ondemand enable      # start both now and at login
+./ondemand status      # services, both heartbeats, and the queue
+./ondemand logs        # follow both journals
+./ondemand stop        # stop both and mark both heartbeats offline
 ```
 
 `./ondemand --help` lists the rest. Linger is enabled for this account, so the
-service keeps running while the user is logged out as long as the machine is on.
-Stop the worker before replacing `graph/` during a snapshot rebuild.
+workers keep running while the user is logged out as long as the machine is on.
+Stop both before replacing either graph during a snapshot rebuild.
 
-The browser polls `ondemand/index.json`, then fetches the new table exactly like a
-precomputed ending. No article text or links are stored in the repository; only
-derived tables and metadata reach Hugging Face. See
+The browser polls `ondemand/index.json` and `pl/ondemand/index.json`, then
+fetches a new table exactly like a precomputed ending. No article text or links
+are stored in the repository; only derived tables and metadata reach Hugging
+Face. See
 [`docs/ONDEMAND.md`](docs/ONDEMAND.md) for the queue protocol and fallback
 details.
 
@@ -379,6 +383,19 @@ scripts/publish_release.sh --verify
 
 `publish_release.sh` is idempotent: `hf upload` hashes remote files and transfers
 only what changed, and the stable manifest is always written last.
+
+For a UI, worker or documentation change that does not touch the data, use the
+app-only publisher:
+
+```sh
+scripts/publish_app.sh --dry-run    # sizes and plan, no network
+scripts/publish_app.sh              # docs commit/push, Space, cards, live checks
+scripts/publish_app.sh --verify-only  # re-check both live copies later
+```
+
+`publish_app.sh` syncs `web/` to `docs/`, uploads the same 476 KB of app assets
+to the Space mirror, refreshes both cards, and verifies that the Pages and Space
+copies expose the dual-wiki probe. It never uploads tables, shards or graphs.
 
 ## Data format
 
@@ -600,10 +617,8 @@ pipeline because the API is rate-limited and live pages drift.
 - **The graph is a snapshot.** Articles edited after 2026-12-01 may differ today.
 - **`255` means unreachable in this snapshot**, not impossible forever.
 - **Not every possible ending is precomputed.** A full all-pairs matrix is
-  quadratic. `wtb gen` adds any other English ending in seconds; the site's
-  on-demand workflow runs the same command and publishes the result. The Polish
-  release ships its 9,391 precomputed endings only; Polish on-demand is disabled
-  for now.
+  quadratic. `wtb gen` adds any other ending in seconds; the site's on-demand
+  workflow runs the same command for either wiki and publishes the result.
 
 More in [`docs/FAQ.md`](docs/FAQ.md), [`docs/ALGORITHM.md`](docs/ALGORITHM.md) and
 [`docs/USAGE.md`](docs/USAGE.md).
@@ -617,6 +632,7 @@ scripts/download_pl.sh  verified plwiki dump downloader
 scripts/build_wiki.sh   full Polish pipeline (graph, endings, shards, concepts)
 scripts/make_concepts.py EN↔PL per-concept mean-distance file
 scripts/publish_wiki.sh idempotent Polish publisher; manifest last
+scripts/publish_app.sh app-only Pages/Space publisher (no data)
 scripts/ondemand_*   queue, worker, publisher, and request parser
 ondemand             control script for the local systemd worker
 endings/             vital-article lists, EN↔PL map and resolution notes

@@ -8,6 +8,7 @@
 /pl/index/
 /pl/site_data/
 /pl/diffs/
+/pl/ondemand/
 /pl/logs/
 /graph/*.bin
 /graph/edges.tmp

@@ -20,7 +20,20 @@ from pathlib import Path
 
 import ondemand_index as oi
 
-INDEX_PATH = "ondemand/index.json"
+def index_path(wiki: str = "en") -> str:
+    """Dataset path for one wiki's on-demand index.
+
+    English keeps the original ``ondemand/`` layout.  Other wikis live in a
+    per-wiki directory so the indexes never mix node ids from different graphs.
+    """
+    wiki = (wiki or "en").lower()
+    if wiki not in ("en", "pl"):
+        raise ValueError(f"unknown wiki: {wiki}")
+    return "ondemand/index.json" if wiki == "en" else f"{wiki}/ondemand/index.json"
+
+
+def table_path(wiki: str, name: str) -> str:
+    return ("ondemand/" if (wiki or "en") == "en" else f"{wiki}/ondemand/") + name
 
 
 def _prepare_hf() -> None:
@@ -36,7 +49,9 @@ def _prepare_hf() -> None:
     disable_progress_bars()
 
 
-def fetch_index(api: "HfApi", dataset: str, revision: str | None = None) -> dict:
+def fetch_index(
+    api: "HfApi", dataset: str, revision: str | None = None, wiki: str = "en"
+) -> dict:
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import EntryNotFoundError
 
@@ -44,7 +59,7 @@ def fetch_index(api: "HfApi", dataset: str, revision: str | None = None) -> dict
     try:
         path = hf_hub_download(
             repo_id=dataset,
-            filename=INDEX_PATH,
+            filename=index_path(wiki),
             repo_type="dataset",
             revision=revision,
             force_download=True,
@@ -54,12 +69,12 @@ def fetch_index(api: "HfApi", dataset: str, revision: str | None = None) -> dict
     return oi.load_index(path)
 
 
-def read_index(dataset: str, token: str | None = None) -> dict:
+def read_index(dataset: str, token: str | None = None, wiki: str = "en") -> dict:
     """Read the current index without requiring a caller-created HfApi."""
     from huggingface_hub import HfApi
 
     api = HfApi(token=token or os.environ.get("HF_TOKEN") or None)
-    return fetch_index(api, dataset)
+    return fetch_index(api, dataset, wiki=wiki)
 
 
 def is_conflict(exc: Exception) -> bool:
@@ -74,17 +89,18 @@ def upload_table(
     meta: str,
     title: str,
     retries: int = 3,
+    wiki: str = "en",
 ) -> None:
     from huggingface_hub import CommitOperationAdd
 
     _prepare_hf()
     operations = [
         CommitOperationAdd(
-            path_in_repo=f"ondemand/{Path(wtd).name}",
+            path_in_repo=table_path(wiki, Path(wtd).name),
             path_or_fileobj=str(wtd),
         ),
         CommitOperationAdd(
-            path_in_repo=f"ondemand/{Path(meta).name}",
+            path_in_repo=table_path(wiki, Path(meta).name),
             path_or_fileobj=str(meta),
         ),
     ]
@@ -109,6 +125,7 @@ def merge_index(
     entry: dict,
     dump_date: str,
     retries: int = 8,
+    wiki: str = "en",
 ) -> tuple[dict, bool]:
     """Return ``(entry, created)``.
 
@@ -120,7 +137,7 @@ def merge_index(
     _prepare_hf()
     for attempt in range(retries):
         info = api.dataset_info(dataset)
-        index = fetch_index(api, dataset, revision=info.sha)
+        index = fetch_index(api, dataset, revision=info.sha, wiki=wiki)
         existing = oi.find_entry(index, entry["title"], dump_date)
         if existing:
             return existing, False
@@ -130,7 +147,7 @@ def merge_index(
             path = os.path.join(td, "index.json")
             oi.write_json(path, index)
             operation = CommitOperationAdd(
-                path_in_repo=INDEX_PATH,
+                path_in_repo=index_path(wiki),
                 path_or_fileobj=path,
             )
             try:
@@ -146,7 +163,7 @@ def merge_index(
                 if attempt == retries - 1 or not is_conflict(exc):
                     raise
                 time.sleep(min(1.0 + attempt, 6.0))
-    raise RuntimeError("could not update ondemand/index.json")
+    raise RuntimeError(f"could not update {index_path(wiki)}")
 
 
 def publish(
@@ -158,15 +175,16 @@ def publish(
     requested_title: str = "",
     dump_date: str = "",
     token: str | None = None,
+    wiki: str = "en",
 ) -> tuple[dict, bool]:
     from huggingface_hub import HfApi
 
-    entry = oi.make_entry(wtd, meta, request_id, issue, requested_title)
+    entry = oi.make_entry(wtd, meta, request_id, issue, requested_title, wiki)
     if not dump_date:
         dump_date = str(entry.get("dump_date") or "")
     api = HfApi(token=token or os.environ.get("HF_TOKEN") or None)
-    upload_table(api, dataset, wtd, meta, entry["title"])
-    return merge_index(api, dataset, entry, dump_date)
+    upload_table(api, dataset, wtd, meta, entry["title"], wiki=wiki)
+    return merge_index(api, dataset, entry, dump_date, wiki=wiki)
 
 
 def main() -> int:
@@ -178,6 +196,7 @@ def main() -> int:
     p.add_argument("--issue", default="")
     p.add_argument("--requested-title", default="")
     p.add_argument("--dump-date", default="")
+    p.add_argument("--wiki", default="en", choices=["en", "pl"])
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
@@ -188,6 +207,7 @@ def main() -> int:
             args.request_id,
             args.issue,
             args.requested_title,
+            args.wiki,
         )
         if args.dry_run:
             print(json.dumps({"entry": entry, "created": False, "dry_run": True}, ensure_ascii=False))
@@ -200,6 +220,7 @@ def main() -> int:
             args.issue,
             args.requested_title,
             args.dump_date,
+            wiki=args.wiki,
         )
         print(json.dumps({"entry": entry, "created": created}, ensure_ascii=False))
         return 0

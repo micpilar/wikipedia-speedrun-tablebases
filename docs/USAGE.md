@@ -169,14 +169,16 @@ EOF
 each table atomically.  Existing tables are skipped, so the command is
 resumable.  A single BFS on this machine takes roughly 4–10 seconds.
 
-The hosted site can run this for you.  Type an article with no precomputed table
-into the ending box and request it.  Anyone with a GitHub account can submit the
-pre-filled issue.  The maintainer's local worker usually publishes the table in
-8–15 seconds; if it is offline, the
+The hosted site can run this for you in English or Polish.  Type an article
+with no precomputed table into the ending box and request it.  Anyone with a
+GitHub account can submit the pre-filled issue, which records the wiki.  The
+maintainer's matching local worker usually publishes the table in 8–15 seconds
+(English) or 4–10 seconds (Polish); if it is offline, the wiki-specific
 [on-demand workflow](../.github/workflows/ondemand.yml) takes over and may take
-a few minutes.  The browser then loads the table from `ondemand/` on Hugging
-Face like any other ending.  Requests are limited to one per 10 seconds per
-author; see [`ONDEMAND.md`](ONDEMAND.md).
+a few minutes.  The browser then loads the table from `ondemand/` or
+`pl/ondemand/` on Hugging Face like any other ending.  Requests are limited to
+one per 10 seconds per author across both wikis; see
+[`ONDEMAND.md`](ONDEMAND.md).
 
 ## Python
 

@@ -13,7 +13,7 @@ Commands:
     check --index FILE --title TITLE [--dump-date YYYYMMDD] [--out FILE]
     add   --index FILE --entry FILE --out FILE [--dump-date YYYYMMDD]
     entry --wtd FILE --json FILE --request-id ID [--issue N]
-          [--requested-title TITLE] --out FILE
+          [--requested-title TITLE] [--wiki en|pl] --out FILE
 """
 
 from __future__ import annotations
@@ -136,6 +136,7 @@ def make_entry(
     request_id: str,
     issue: str = "",
     requested_title: str = "",
+    wiki: str = "",
 ) -> dict:
     """Build one index entry from a generated ``.wtd`` and its JSON metadata."""
     with open(meta_path, encoding="utf-8") as f:
@@ -147,7 +148,7 @@ def make_entry(
     aliases = []
     if title_key(requested) != title_key(title):
         aliases.append(requested)
-    return {
+    entry = {
         "title": title,
         "requested_title": requested,
         "aliases": aliases,
@@ -164,6 +165,9 @@ def make_entry(
         "request_id": request_id,
         "issue": int(issue) if issue else None,
     }
+    if wiki:
+        entry["wiki"] = wiki
+    return entry
 
 
 def cmd_add(args: argparse.Namespace) -> int:
@@ -183,6 +187,7 @@ def cmd_entry(args: argparse.Namespace) -> int:
         args.request_id,
         args.issue,
         args.requested_title,
+        args.wiki,
     )
     write_json(args.out, entry)
     print(f"entry: {entry['title']} (idx {entry['idx']})", file=sys.stderr)
@@ -213,6 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--request-id", required=True)
     e.add_argument("--issue", default="")
     e.add_argument("--requested-title", default="")
+    e.add_argument("--wiki", default="")
     e.add_argument("--out", required=True)
     e.set_defaults(func=cmd_entry)
     return p

@@ -23,6 +23,7 @@ import sys
 from datetime import datetime, timezone
 
 PREFIX = "[ending]"
+WIKIS = ("en", "pl")
 MAX_TITLE = 200
 PROCESSING_LABEL = "ondemand-processing"
 DONE_LABEL = "ondemand-done"
@@ -34,9 +35,28 @@ def clean_title(raw: str) -> str:
 
 
 def issue_ending(title: str) -> str:
-    if not str(title).lower().startswith(PREFIX):
+    """Return the requested title, accepting ``[ending]`` and ``[ending pl]``."""
+    match = re.match(r"\[ending(?:\s+(?:en|pl))?\]", str(title), re.I)
+    if not match:
         return ""
-    return clean_title(str(title)[len(PREFIX) :])
+    return clean_title(str(title)[match.end() :])
+
+
+def parse_wiki(body: str) -> str:
+    """Read the ``Wiki: en|pl`` line written by the site.
+
+    Requests created before Polish support have no line and are English.
+    """
+    m = re.search(r"^\s*Wiki:\s*(en|pl)\b", body or "", re.I | re.M)
+    return m.group(1).lower() if m else ""
+
+
+def issue_wiki(title: str, body: str = "") -> str:
+    explicit = parse_wiki(body)
+    if explicit:
+        return explicit
+    m = re.match(r"\[ending\s+(en|pl)\]", str(title), re.I)
+    return m.group(1).lower() if m else "en"
 
 
 def parse_start_title(body: str) -> str:
@@ -110,6 +130,7 @@ def list_open_requests(repo: str, limit: int = 100) -> list[dict]:
         if not ending:
             continue
         item["ending"] = ending
+        item["wiki"] = issue_wiki(item.get("title", ""), item.get("body") or "")
         item["author_login"] = (item.get("author") or {}).get("login", "")
         item["label_names"] = {x.get("name", "") for x in item.get("labels") or []}
         item["request_id"] = parse_request_id(item.get("body") or "", str(item["number"]))
