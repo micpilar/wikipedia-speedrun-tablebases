@@ -3040,6 +3040,21 @@ async function onRoute() {
   }
 }
 
+function setupMotion() {
+  // The hero orbits are decorative and run forever.  Pause them when the tab is
+  // hidden or the window loses focus so they do not keep the compositor busy in
+  // the background; resume from the current angle when the window is active.
+  const root = document.documentElement;
+  let focused = document.hasFocus();
+  const update = () => {
+    root.dataset.motion = document.hidden || !focused ? 'paused' : 'running';
+  };
+  document.addEventListener('visibilitychange', update);
+  window.addEventListener('focus', () => { focused = true; update(); });
+  window.addEventListener('blur', () => { focused = false; update(); });
+  update();
+}
+
 function setupTheme() {
   const saved = localStorage.getItem('ws-theme');
   const theme = saved || (window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
@@ -3180,6 +3195,7 @@ function fileProtocolError() {
 
 async function init() {
   setupTheme();
+  setupMotion();
   setupWikiChrome();
   setupEvents();
   if (location.protocol === 'file:') {

@@ -216,6 +216,10 @@ main { max-width: 1240px; margin: 0 auto; padding: 0 clamp(18px, 4vw, 48px) 80px
 .orbit-b span:nth-child(1) { top: 20%; right: 10%; background: var(--accent-3); box-shadow: 0 0 10px var(--accent-3); }
 .orbit-b span:nth-child(2) { bottom: 8%; left: 24%; width: 4px; height: 4px; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* setupMotion() pauses the decorative hero art when the tab is hidden or the
+   window is not focused.  Static frames cost nothing until it is visible. */
+html[data-motion="paused"] .orbit,
+html[data-motion="paused"] .hero-globe { animation-play-state: paused; }
 
 /* ------------------------------- probe form ------------------------------- */
 .probe-box {
