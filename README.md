@@ -255,6 +255,8 @@ static, dependency-free browser application:
 - browses any distance layer and renders the histogram;
 - generates random starts from the articles that were actually analyzed;
 - launches random ending-to-ending or article-to-article runs from the probe page;
+  article-to-article runs use titles present in both snapshots, with an on-demand
+  table when the ending has not been precomputed in one of them;
 - compares every English ending with the previous dump and lists the biggest jumps;
 - switches between the English and Polish tablebases with the **EN / PL** control
   (`?wiki=pl`), and compares both wikis in the **Languages** view (graph statistics
@@ -263,7 +265,7 @@ static, dependency-free browser application:
   `#/probe?start=Pizza&end=Moon&seed=1` and
   `?wiki=pl#/probe?start=Polska&end=Perm`;
 - offers on-demand tables for any other article in **either wiki** (see below);
-  the probe asks both by default and the **EN+PL / EN / PL** control narrows it;
+  the probe asks both by default and the **Probe in** control narrows it;
 - omits a wiki when the title does not exist there and offers the request card
   only where it does, so a missing translation never produces a broken result.
 

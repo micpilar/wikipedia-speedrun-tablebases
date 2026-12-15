@@ -539,6 +539,43 @@ async function pickRandomAnalyzed(ctx = state.ctx) {
   throw new Error('Could not find a reachable article.');
 }
 
+// A random Article -> Article run should be playable in both wikis.  Start
+// from one Polish title chunk (Polish titles have a much higher exact-title
+// overlap with English than the other way round) and keep only titles that
+// also resolve in the English snapshot.  The ending itself may still be an
+// on-demand table, so this only checks that the article exists, not that a
+// table was precomputed.
+async function pickSharedArticles(count = 2, exclude = new Set()) {
+  const source = WIKI_CTX.pl;
+  const target = WIKI_CTX.en;
+  const [index, sourceUn, targetUn] = await Promise.all([
+    getTitleIndex(source),
+    getUnreachable(source),
+    getUnreachable(target),
+  ]);
+  const picked = [];
+  for (let attempt = 0; attempt < 12 && picked.length < count; attempt++) {
+    const c = Math.floor(Math.random() * index.chunks.length);
+    const chunk = await getTitleChunk(c, source);
+    const titles = Array.from(chunk.byTitle.keys());
+    const offset = Math.floor(Math.random() * titles.length);
+    for (let step = 0; step < titles.length && picked.length < count; step++) {
+      const title = titles[(offset + step) % titles.length];
+      if (exclude.has(title)) continue;
+      const sourceIdx = chunk.byTitle.get(title);
+      if (sourceUn.set.has(sourceIdx)) continue;
+      const other = await localTitleLookup(title, target);
+      if (!other || targetUn.set.has(other.idx)) continue;
+      exclude.add(title);
+      picked.push(title);
+    }
+  }
+  if (picked.length < count) {
+    throw new Error('Could not find two titles that exist in both the English and Polish snapshots.');
+  }
+  return picked;
+}
+
 async function getPageidBucket(b, ctx = state.ctx) {
   if (ctx.pageidBuckets.has(b)) {
     const v = ctx.pageidBuckets.get(b);
@@ -1457,7 +1494,7 @@ function showOndemandRequest(rawTitle, { startTitle = '', reroll = null, pending
     return;
   }
   const firstTitle = usable[0].title || title;
-  const pairTitle = usable.length === 1 ? startTitle : '';
+  const pairTitle = startTitle && (usable.length === 1 || reroll) ? startTitle : '';
   const pairLine = pairTitle
     ? `<div class="ondemand-pair"><span>${reroll ? 'Random pair' : 'Start'}</span><b>${esc(pairTitle)}</b> → <b>${esc(firstTitle)}</b></div>`
     : '';
@@ -1947,7 +1984,7 @@ function renderProbeResults(results, seq) {
   });
 }
 
-async function runProbe({ start, end, seed = 1, updateHash = true, scope = state.probeScope }) {
+async function runProbe({ start, end, seed = 1, updateHash = true, scope = state.probeScope, reroll = null }) {
   const seq = ++state.probeSeq;
   scope = normalizeScope(scope);
   setProbeScope(scope);
@@ -1981,7 +2018,7 @@ async function runProbe({ start, end, seed = 1, updateHash = true, scope = state
     }
     if (pending.length) {
       state.current = null;
-      showOndemandRequest(end, { startTitle: start, pending });
+      showOndemandRequest(end, { startTitle: start, pending, reroll });
       if (updateHash) {
         const params = { start, end };
         if (scope !== 'both') params.scope = scope;
@@ -2040,12 +2077,32 @@ function pickTwoDistinct(list) {
 // A handful of endings can have no inlinks in a small wiki, so no other
 // article can reach them.  They are valid probe targets but must not be the
 // destination of a random run, or the challenge would be impossible.
-function randomEndingPool() {
-  if (!state.randomEndings) {
-    const reachable = state.endings.filter((e) => Number(e.n || 0) > 1);
-    state.randomEndings = reachable.length ? reachable : state.endings;
+function randomEndingPool(ctx = state.ctx) {
+  if (!ctx.randomEndings) {
+    const reachable = ctx.endings.filter((e) => Number(e.n || 0) > 1);
+    ctx.randomEndings = reachable.length ? reachable : ctx.endings;
   }
-  return state.randomEndings;
+  return ctx.randomEndings;
+}
+
+// Prefer a random run whose ending already has a table in one of the selected
+// wikis.  The title still has to exist in every selected wiki, so a wiki
+// without a table can offer an on-demand request instead of being omitted.
+async function pickSharedEnding(ctxs, checkCtxs = [WIKI_CTX.en, WIKI_CTX.pl]) {
+  const pools = ctxs.map((ctx) => randomEndingPool(ctx)).filter((pool) => pool.length);
+  if (!pools.length) return '';
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const pool = pools[Math.floor(Math.random() * pools.length)];
+    const end = pool[Math.floor(Math.random() * pool.length)];
+    if (!end?.t) continue;
+    const found = await Promise.all(checkCtxs.map((ctx) => localTitleLookup(end.t, ctx)));
+    if (!found.every(Boolean)) continue;
+    // A selected wiki may have a precomputed table for this title but no
+    // inlinks to it.  Random runs must not pick such an impossible ending.
+    if (ctxs.some((ctx) => Number(findEnding(end.t, ctx)?.n || 0) === 1)) continue;
+    return end.t;
+  }
+  return '';
 }
 
 async function randomPair(mode) {
@@ -2064,31 +2121,23 @@ async function randomPair(mode) {
       return;
     }
 
-    const a = await pickRandomAnalyzed();
-    let bTitle;
-    if (WIKI_DEF.ondemand) {
-      let b = await pickRandomAnalyzed();
-      for (let i = 0; i < 8 && b.idx === a.idx; i++) b = await pickRandomAnalyzed();
-      bTitle = b.title;
-    } else {
-      const pool = randomEndingPool();
-      const end = pool[Math.floor(Math.random() * pool.length)];
-      bTitle = end?.t || '';
-    }
-    setInput(el.start, a.title);
+    const ctxs = probeContexts();
+    await Promise.all(ctxs.map((ctx) => loadWiki(ctx)));
+    const precomputedEnd = await pickSharedEnding(ctxs);
+    const exclude = new Set(precomputedEnd ? [precomputedEnd] : []);
+    const picks = await pickSharedArticles(precomputedEnd ? 1 : 2, exclude);
+    const aTitle = picks[0];
+    const bTitle = precomputedEnd || picks[1];
+    setInput(el.start, aTitle);
     setInput(el.end, bTitle);
     state.inputWikiHint = WIKI_ID;
-    navigate('probe', { start: a.title, end: bTitle }, true);
-    if (findEnding(bTitle)) {
-      await runProbe({ start: a.title, end: bTitle, seed: Math.floor(Math.random() * 1e9) });
-    } else {
-      ++state.probeSeq;
-      el.endHint.textContent = WIKI_DEF.ondemand ? 'not precomputed · request a table' : 'not precomputed';
-      showOndemandRequest(bTitle, {
-        startTitle: a.title,
-        reroll: () => randomPair('article-article'),
-      });
-    }
+    navigate('probe', { start: aTitle, end: bTitle }, true);
+    await runProbe({
+      start: aTitle,
+      end: bTitle,
+      seed: Math.floor(Math.random() * 1e9),
+      reroll: () => randomPair('article-article'),
+    });
   } catch (e) {
     el.submit.disabled = false;
     showError('Could not build a random run', e.message || String(e));
@@ -2885,7 +2934,7 @@ function renderExamples() {
       <svg><use href="#i-random"/></svg><b>Ending → ending</b><span class="chip-sub">both precomputed</span>
     </button>
     <button class="example-chip random-pair" type="button" data-random-pair="article-article">
-      <svg><use href="#i-random"/></svg><b>Article → article</b><span class="chip-sub">${WIKI_DEF.ondemand ? 'ending may need a table' : 'ending precomputed'}</span>
+      <svg><use href="#i-random"/></svg><b>Article → article</b><span class="chip-sub">same title in EN + PL · on demand ok</span>
     </button>`;
 }
 

@@ -175,14 +175,16 @@
         <span>Find shortest path</span>
         <svg><use href="#i-arrow"/></svg>
       </button>
+      <div class="probe-scope" id="probe-scope" role="group" aria-label="Wikipedia languages to probe">
+        <span class="probe-scope-label">Probe in</span>
+        <div class="probe-scope-options">
+          <button type="button" data-probe-scope="both" aria-pressed="true"><span class="scope-pair">EN + PL</span> Both wikis</button>
+          <button type="button" data-probe-scope="en" aria-pressed="false"><span class="scope-pair">EN</span> English</button>
+          <button type="button" data-probe-scope="pl" aria-pressed="false"><span class="scope-pair">PL</span> Polish</button>
+        </div>
+        <span class="probe-scope-note">Both is the default.</span>
+      </div>
     </form>
-
-    <div class="probe-scope" id="probe-scope" role="group" aria-label="Wikipedia languages to probe">
-      <span class="probe-scope-label">Probe</span>
-      <button type="button" data-probe-scope="both" aria-pressed="true"><span class="scope-pair">EN+PL</span> Both wikis</button>
-      <button type="button" data-probe-scope="en" aria-pressed="false"><span class="scope-pair">EN</span> English</button>
-      <button type="button" data-probe-scope="pl" aria-pressed="false"><span class="scope-pair">PL</span> Polish</button>
-    </div>
 
     <div class="examples" id="examples">
       <span class="examples-label">Try</span>

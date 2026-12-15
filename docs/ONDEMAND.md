@@ -9,6 +9,11 @@ The probe asks **both wikis by default**.  A title found in one wiki but missing
 from the other is still valid: the site omits the unavailable result and offers
 the on-demand request only for the wiki that actually has the article.
 
+The **Article → article** random run is built from titles that exist in both
+snapshots.  Its ending is preferably a precomputed ending in one of the selected
+wikis; when the other wiki has the article but no table, that wiki shows the
+normal request card instead of dropping the pair.
+
 ## The queue is GitHub issues
 
 When a title has no table, the site opens a pre-filled issue titled
