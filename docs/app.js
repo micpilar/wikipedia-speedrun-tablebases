@@ -150,6 +150,7 @@ const state = {
   probeSeq: 0,
   probeScope: ['en', 'pl', 'both'].includes(qsp.get('scope')) ? qsp.get('scope') : 'both',
   inputWikiHint: '',
+  sharedPool: null,
   lastProbeKey: '',
   routes: { view: 'probe', params: new URLSearchParams() },
   endingsView: { q: '', sort: 'title', page: 0 },
@@ -574,6 +575,39 @@ async function pickSharedArticles(count = 2, exclude = new Set()) {
     throw new Error('Could not find two titles that exist in both the English and Polish snapshots.');
   }
   return picked;
+}
+
+// The generated pool avoids shard lookups on a cold cache.  Each row is
+// [title, mask], where mask 1/2 means a precomputed ending in EN/PL and 0 means
+// the title is available in both snapshots but has no precomputed table.
+async function getSharedPool() {
+  if (state.sharedPool) return state.sharedPool;
+  const promise = (async () => {
+    const url = new URL('shared-titles.json', location.href).href;
+    const data = await fetchJSON(url);
+    if (!Array.isArray(data.titles)) throw new Error('Bad shared-title pool');
+    return data.titles.filter(
+      (row) => Array.isArray(row) && typeof row[0] === 'string' && row[0] && Number.isFinite(Number(row[1]))
+    ).map(([title, mask]) => [title, Number(mask) & 3]);
+  })();
+  state.sharedPool = promise;
+  try {
+    return await promise;
+  } catch (e) {
+    state.sharedPool = null;
+    throw e;
+  }
+}
+
+function pickSharedFromPool(pool, ctxs) {
+  const mask = ctxs.reduce((value, ctx) => value | (ctx.id === 'en' ? 1 : 2), 0);
+  const usable = pool.filter(([, m]) => (m & mask) !== 0);
+  const exact = pool.filter(([, m]) => (m & mask) === mask);
+  const endings = exact.length && Math.random() < 0.65 ? exact : usable.length ? usable : pool;
+  const end = endings[Math.floor(Math.random() * endings.length)][0];
+  const starts = pool.filter(([title]) => title !== end);
+  const start = starts[Math.floor(Math.random() * starts.length)][0];
+  return [start, end];
 }
 
 async function getPageidBucket(b, ctx = state.ctx) {
@@ -2089,13 +2123,16 @@ function randomEndingPool(ctx = state.ctx) {
 // wikis.  The title still has to exist in every selected wiki, so a wiki
 // without a table can offer an on-demand request instead of being omitted.
 async function pickSharedEnding(ctxs, checkCtxs = [WIKI_CTX.en, WIKI_CTX.pl]) {
-  const pools = ctxs.map((ctx) => randomEndingPool(ctx)).filter((pool) => pool.length);
-  if (!pools.length) return '';
+  const sources = ctxs.filter((ctx) => randomEndingPool(ctx).length);
+  if (!sources.length) return '';
   for (let attempt = 0; attempt < 16; attempt++) {
-    const pool = pools[Math.floor(Math.random() * pools.length)];
+    const source = sources[Math.floor(Math.random() * sources.length)];
+    const pool = randomEndingPool(source);
     const end = pool[Math.floor(Math.random() * pool.length)];
     if (!end?.t) continue;
-    const found = await Promise.all(checkCtxs.map((ctx) => localTitleLookup(end.t, ctx)));
+    // The ending is already in its source wiki; only look up the others.
+    const others = checkCtxs.filter((ctx) => ctx !== source);
+    const found = await Promise.all(others.map((ctx) => localTitleLookup(end.t, ctx)));
     if (!found.every(Boolean)) continue;
     // A selected wiki may have a precomputed table for this title but no
     // inlinks to it.  Random runs must not pick such an impossible ending.
@@ -2123,11 +2160,20 @@ async function randomPair(mode) {
 
     const ctxs = probeContexts();
     await Promise.all(ctxs.map((ctx) => loadWiki(ctx)));
-    const precomputedEnd = await pickSharedEnding(ctxs);
-    const exclude = new Set(precomputedEnd ? [precomputedEnd] : []);
-    const picks = await pickSharedArticles(precomputedEnd ? 1 : 2, exclude);
-    const aTitle = picks[0];
-    const bTitle = precomputedEnd || picks[1];
+    let aTitle, bTitle;
+    try {
+      const pool = await getSharedPool();
+      if (!pool.length) throw new Error('empty shared-title pool');
+      [aTitle, bTitle] = pickSharedFromPool(pool, ctxs);
+    } catch {
+      // The generated pool is an optimisation; fall back to resolving titles
+      // from the snapshot shards if it is missing or stale.
+      const precomputedEnd = await pickSharedEnding(ctxs);
+      const exclude = new Set(precomputedEnd ? [precomputedEnd] : []);
+      const picks = await pickSharedArticles(precomputedEnd ? 1 : 2, exclude);
+      aTitle = picks[0];
+      bTitle = precomputedEnd || picks[1];
+    }
     setInput(el.start, aTitle);
     setInput(el.end, bTitle);
     state.inputWikiHint = WIKI_ID;

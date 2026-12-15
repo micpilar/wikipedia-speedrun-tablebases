@@ -395,9 +395,17 @@ scripts/publish_app.sh              # docs commit/push, Space, cards, live check
 scripts/publish_app.sh --verify-only  # re-check both live copies later
 ```
 
-`publish_app.sh` syncs `web/` to `docs/`, uploads the same 476 KB of app assets
+`publish_app.sh` syncs `web/` to `docs/`, uploads the same ~0.5 MB of app assets
 to the Space mirror, refreshes both cards, and verifies that the Pages and Space
-copies expose the dual-wiki probe. It never uploads tables, shards or graphs.
+copies expose the dual-wiki probe. It never uploads distance tables, shards or
+graph data.
+
+The small `web/shared-titles.json` pool behind the Article → article random
+run is generated from the two snapshots; rerun it when either dump changes:
+
+```sh
+python3 scripts/make_shared_pool.py
+```
 
 ## Data format
 
@@ -633,6 +641,7 @@ scripts/             download, build, generate, validate, Python reader, site da
 scripts/download_pl.sh  verified plwiki dump downloader
 scripts/build_wiki.sh   full Polish pipeline (graph, endings, shards, concepts)
 scripts/make_concepts.py EN↔PL per-concept mean-distance file
+scripts/make_shared_pool.py shared EN/PL random-pair title pool
 scripts/publish_wiki.sh idempotent Polish publisher; manifest last
 scripts/publish_app.sh app-only Pages/Space publisher (no data)
 scripts/ondemand_*   queue, worker, publisher, and request parser

@@ -102,14 +102,14 @@ if [[ "$DRY" == 1 ]]; then
   echo "== plan =="
   echo "1. rsync web/ -> docs/ (markdown docs stay in docs/)"
   echo "2. node --check web/app.js; py_compile the on-demand scripts; bash -n the service script"
-  echo "3. git add the app, on-demand scripts, workflow, README and cards"
+  echo "3. git add the app, shared-title pool, on-demand scripts, workflow, README and cards"
   [[ "$PUSH" == 1 ]] && echo "4. git commit and git push origin $(git branch --show-current)"
   [[ "$SPACE_UP" == 1 ]] && echo "5. hf upload web/ -> space:$SPACE ."
   [[ "$CARDS" == 1 ]] && echo "6. hf upload cards/dataset-README.md -> dataset:README.md"
   [[ "$CARDS" == 1 && "$SPACE_UP" == 1 ]] && echo "7. hf upload cards/space-README.md -> space:README.md"
   [[ "$VERIFY" == 1 ]] && echo "8. verify $PAGES and $MIRROR"
   echo
-  echo "No dataset tables, site data or graphs are uploaded."
+  echo "No distance tables, site shards or graphs are uploaded."
   exit 0
 fi
 
@@ -117,6 +117,7 @@ if [[ "$VERIFY_ONLY" == 0 ]]; then
   echo "== checks =="
   node --check web/app.js
   python3 -m py_compile \
+    scripts/make_shared_pool.py \
     scripts/ondemand_index.py \
     scripts/ondemand_publish.py \
     scripts/ondemand_queue.py \
@@ -151,6 +152,7 @@ PY
       cards/dataset-README.md \
       cards/space-README.md \
       docs \
+      scripts/make_shared_pool.py \
       scripts/ondemand_index.py \
       scripts/ondemand_publish.py \
       scripts/ondemand_queue.py \
@@ -200,6 +202,7 @@ fi
 echo "== verify live copies =="
 python3 - "$PAGES" "$MIRROR" "$CHECK_PAGES" "$CHECK_MIRROR" <<'PY'
 import hashlib
+import json
 import sys
 import time
 import urllib.request
@@ -237,13 +240,16 @@ def wait_for(url: str, needle: str, attempts: int = 30, delay: int = 10) -> str:
 
 
 app_texts = {}
+pool_texts = {}
 if check_pages:
     app_texts['pages app.js'] = wait_for(f'{pages}/app.js', 'setProbeScope')
     wait_for(f'{pages}/', 'data-probe-scope')
+    pool_texts['pages'] = wait_for(f'{pages}/shared-titles.json', '"titles"')
     print('pages:  app.js and index.html expose the probe scope control')
 if check_mirror:
     app_texts['mirror app.js'] = wait_for(f'{mirror}/app.js', 'setProbeScope')
     wait_for(f'{mirror}/', 'data-probe-scope')
+    pool_texts['mirror'] = wait_for(f'{mirror}/shared-titles.json', '"titles"')
     print('mirror: app.js and index.html expose the probe scope control')
 if not app_texts:
     raise SystemExit('error: nothing to verify')
@@ -269,9 +275,18 @@ print('live app.js matches web/app.js')
 
 # A compact marker that the live app still contains the on-demand request path.
 for name, text in app_texts.items():
-    for marker in ('ondemandIssueUrl', 'data-request-wiki', 'pl/ondemand'):
+    for marker in ('ondemandIssueUrl', 'data-request-wiki', 'pickSharedFromPool'):
         if marker not in text:
             raise SystemExit(f'error: {name} is missing {marker!r}')
 print('on-demand request wiring present')
+
+for name, text in pool_texts.items():
+    try:
+        pool = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f'error: {name} shared-title pool is not JSON: {exc}')
+    if len(pool.get('titles', [])) < 1000:
+        raise SystemExit(f'error: {name} shared-title pool is too small')
+    print(f'{name} shared-title pool: {len(pool["titles"])} titles')
 print('live verification OK')
 PY
