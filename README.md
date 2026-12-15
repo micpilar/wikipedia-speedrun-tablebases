@@ -266,6 +266,8 @@ static, dependency-free browser application:
   `?wiki=pl#/probe?start=Polska&end=Perm`;
 - offers on-demand tables for any other article in **either wiki** (see below);
   the probe asks both by default and the **Probe in** control narrows it;
+- places the English and Polish result cards side by side on wide screens, so
+  distances, paths and layer charts can be compared directly;
 - omits a wiki when the title does not exist there and offers the request card
   only where it does, so a missing translation never produces a broken result.
 

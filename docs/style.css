@@ -806,6 +806,43 @@ button.delta-chip:hover { border-color: var(--accent); color: var(--ink); }
 .footer-meta span { display: inline-flex; align-items: center; gap: 5px; }
 
 /* ------------------------------- responsive ------------------------------- */
+/* Dual-wiki runs put the English and Polish cards next to each other so the
+   distances and paths can be compared without scrolling.  The cards use a
+   compact hero and stack their chart/link panels to stay readable at half
+   width; phones and tablets keep the normal full-width cards. */
+@media (min-width: 981px) {
+  .probe-results.dual {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px; align-items: start;
+  }
+  .probe-results.dual .probe-summary { grid-column: 1 / -1; }
+  .probe-results.dual .result-card { min-width: 0; }
+  .probe-results.dual .result-hero {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 18px; padding: 24px;
+  }
+  .probe-results.dual .distance-display { min-width: 0; }
+  .probe-results.dual .distance-num { font-size: clamp(54px, 5.2vw, 78px); }
+  .probe-results.dual .distance-num.inf { font-size: clamp(46px, 4.4vw, 66px); }
+  .probe-results.dual .result-copy h2 { font-size: clamp(21px, 2vw, 27px); }
+  .probe-results.dual .result-actions {
+    grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; gap: 6px;
+  }
+  .probe-results.dual .result-actions .ghost-btn { flex: 1 1 calc(33.333% - 6px); padding: 7px 6px; font-size: 10.5px; gap: 6px; }
+  /* Keep the first action row identical in both cards; Compare and the
+     Wikipedia link move to the second row so the sections below stay aligned. */
+  .probe-results.dual .result-actions [data-action="compare"] { order: 1; }
+  .probe-results.dual .result-actions > a { order: 2; }
+  .probe-results.dual .result-grid { grid-template-columns: 1fr; }
+  .probe-results.dual .result-grid > .panel:first-child { border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  .probe-results.dual .panel { padding: 20px 24px; }
+  .probe-results.dual .path-section { padding: 20px 24px; }
+  .probe-results.dual .path-step { min-width: 112px; max-width: 180px; padding: 11px 12px; }
+  .probe-results.dual .path-step-title { font-size: 15px; }
+  .probe-results.dual .chart { height: 140px; gap: 4px; }
+  .probe-results.dual .chart-panel .panel-head > .mono { display: none; }
+}
+
 @media (max-width: 980px) {
   .hero { grid-template-columns: 1fr; padding-top: 42px; }
   .hero-art { display: none; }

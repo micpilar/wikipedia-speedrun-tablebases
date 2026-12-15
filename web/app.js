@@ -1987,7 +1987,8 @@ function updateProbeHints(results) {
 
 function renderProbeResults(results, seq) {
   const summary = results.length > 1 ? probeSummaryHtml(results) : '';
-  el.result.innerHTML = `<div class="probe-results">${summary}${results.map((r) => resultHtml(r.res, r.ctx.id)).join('')}</div>`;
+  const layout = results.length > 1 ? ' dual' : '';
+  el.result.innerHTML = `<div class="probe-results${layout}">${summary}${results.map((r) => resultHtml(r.res, r.ctx.id)).join('')}</div>`;
   results.forEach((entry) => {
     const root = el.result.querySelector(`[data-result="${entry.ctx.id}"]`);
     if (!root) return;
