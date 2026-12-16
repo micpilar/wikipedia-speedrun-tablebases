@@ -102,7 +102,7 @@ if [[ "$DRY" == 1 ]]; then
   echo "== plan =="
   echo "1. rsync web/ -> docs/ (markdown docs stay in docs/)"
   echo "2. node --check web/app.js; py_compile the on-demand scripts; bash -n the service script"
-  echo "3. git add the app, shared-title pool, on-demand scripts, workflow, README and cards"
+  echo "3. git add the app, semantic pair pool, on-demand scripts, workflow, README and cards"
   [[ "$PUSH" == 1 ]] && echo "4. git commit and git push origin $(git branch --show-current)"
   [[ "$SPACE_UP" == 1 ]] && echo "5. hf upload web/ -> space:$SPACE ."
   [[ "$CARDS" == 1 ]] && echo "6. hf upload cards/dataset-README.md -> dataset:README.md"
@@ -140,6 +140,7 @@ PY
   for f in app.js index.html style.css table-worker.js; do
     diff -q "web/$f" "docs/$f" >/dev/null
   done
+  test -s docs/shared-pairs.json.gz
   echo "docs app files match web/"
   echo
 
@@ -152,6 +153,7 @@ PY
       cards/dataset-README.md \
       cards/space-README.md \
       docs \
+      scripts/download_langlinks.sh \
       scripts/make_shared_pool.py \
       scripts/ondemand_index.py \
       scripts/ondemand_publish.py \
@@ -201,6 +203,7 @@ fi
 
 echo "== verify live copies =="
 python3 - "$PAGES" "$MIRROR" "$CHECK_PAGES" "$CHECK_MIRROR" <<'PY'
+import gzip
 import hashlib
 import json
 import sys
@@ -255,18 +258,44 @@ def wait_for_hash(url: str, expected: str, attempts: int = 30, delay: int = 10) 
     raise SystemExit(f'error: {url} did not match web/app.js ({last})')
 
 
+def get_bytes(url: str, timeout: int = 30) -> bytes:
+    req = urllib.request.Request(bust(url), headers={'User-Agent': 'wtb-publish-check'})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return response.read()
+
+
+def wait_for_pair_pool(url: str, attempts: int = 30, delay: int = 10) -> dict:
+    last = ''
+    for i in range(attempts):
+        try:
+            raw = get_bytes(url)
+            last = f'{len(raw)} bytes'
+            if not raw.startswith(b'\x1f\x8b'):
+                raise ValueError('not gzip')
+            pool = json.loads(gzip.decompress(raw))
+            if len(pool.get('pairs', [])) >= 1000:
+                return pool
+            last = f"{len(pool.get('pairs', []))} pairs"
+        except Exception as exc:  # noqa: BLE001 - deployment may still be running
+            last = str(exc)
+        if i + 1 < attempts:
+            print(f'   waiting for {url} ({i + 1}/{attempts}): {last}')
+            time.sleep(delay)
+    raise SystemExit(f'error: {url} did not expose a usable pair pool ({last})')
+
+
 local_hash = hashlib.sha256(Path('web/app.js').read_bytes()).hexdigest()
 app_texts = {}
-pool_texts = {}
+pool_data = {}
 if check_pages:
     app_texts['pages app.js'] = wait_for_hash(f'{pages}/app.js', local_hash)
     wait_for(f'{pages}/', 'data-probe-scope')
-    pool_texts['pages'] = wait_for(f'{pages}/shared-titles.json', '"titles"')
+    pool_data['pages'] = wait_for_pair_pool(f'{pages}/shared-pairs.json.gz')
     print('pages:  app.js and index.html expose the probe scope control')
 if check_mirror:
     app_texts['mirror app.js'] = wait_for_hash(f'{mirror}/app.js', local_hash)
     wait_for(f'{mirror}/', 'data-probe-scope')
-    pool_texts['mirror'] = wait_for(f'{mirror}/shared-titles.json', '"titles"')
+    pool_data['mirror'] = wait_for_pair_pool(f'{mirror}/shared-pairs.json.gz')
     print('mirror: app.js and index.html expose the probe scope control')
 if not app_texts:
     raise SystemExit('error: nothing to verify')
@@ -289,18 +318,15 @@ print('live app.js matches web/app.js')
 
 # A compact marker that the live app still contains the on-demand request path.
 for name, text in app_texts.items():
-    for marker in ('ondemandIssueUrl', 'data-request-wiki', 'pickSharedFromPool'):
+    for marker in ('ondemandIssueUrl', 'data-request-wiki', 'pickSharedPair', 'article-article-uncomputed'):
         if marker not in text:
             raise SystemExit(f'error: {name} is missing {marker!r}')
 print('on-demand request wiring present')
 
-for name, text in pool_texts.items():
-    try:
-        pool = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise SystemExit(f'error: {name} shared-title pool is not JSON: {exc}')
-    if len(pool.get('titles', [])) < 1000:
-        raise SystemExit(f'error: {name} shared-title pool is too small')
-    print(f'{name} shared-title pool: {len(pool["titles"])} titles')
+for name, pool in pool_data.items():
+    pairs = pool.get('pairs', [])
+    if len(pairs) < 1000:
+        raise SystemExit(f'error: {name} semantic pair pool is too small')
+    print(f'{name} semantic pair pool: {len(pairs)} pairs')
 print('live verification OK')
 PY

@@ -255,8 +255,9 @@ static, dependency-free browser application:
 - browses any distance layer and renders the histogram;
 - generates random starts from the articles that were actually analyzed;
 - launches random ending-to-ending or article-to-article runs from the probe page;
-  article-to-article runs use titles present in both snapshots, with an on-demand
-  table when the ending has not been precomputed in one of them;
+  article-to-article runs follow EN↔PL interlanguage links, with an on-demand
+  table when the ending has not been precomputed in one or both wikis (including
+  a dedicated “no table in EN or PL” random mode);
 - compares every English ending with the previous dump and lists the biggest jumps;
 - switches between the English and Polish tablebases with the **EN / PL** control
   (`?wiki=pl`), and compares both wikis in the **Languages** view (graph statistics
@@ -402,10 +403,13 @@ to the Space mirror, refreshes both cards, and verifies that the Pages and Space
 copies expose the dual-wiki probe. It never uploads distance tables, shards or
 graph data.
 
-The small `web/shared-titles.json` pool behind the Article → article random
-run is generated from the two snapshots; rerun it when either dump changes:
+The small `web/shared-pairs.json.gz` pool behind the Article → article random
+run follows Wikipedia's interlanguage links (EN `Anthrax` ↔ PL `Wąglik`) and is
+built from the Polish `langlinks` dump plus both snapshots.  Download the dump
+locally once, then rerun the join when either snapshot changes:
 
 ```sh
+scripts/download_langlinks.sh        # ~270 MB; never uploaded
 python3 scripts/make_shared_pool.py
 ```
 
@@ -643,7 +647,7 @@ scripts/             download, build, generate, validate, Python reader, site da
 scripts/download_pl.sh  verified plwiki dump downloader
 scripts/build_wiki.sh   full Polish pipeline (graph, endings, shards, concepts)
 scripts/make_concepts.py EN↔PL per-concept mean-distance file
-scripts/make_shared_pool.py shared EN/PL random-pair title pool
+scripts/make_shared_pool.py semantic EN↔PL random-pair pool
 scripts/publish_wiki.sh idempotent Polish publisher; manifest last
 scripts/publish_app.sh app-only Pages/Space publisher (no data)
 scripts/ondemand_*   queue, worker, publisher, and request parser

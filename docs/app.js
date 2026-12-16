@@ -151,6 +151,7 @@ const state = {
   probeScope: ['en', 'pl', 'both'].includes(qsp.get('scope')) ? qsp.get('scope') : 'both',
   inputWikiHint: '',
   sharedPool: null,
+  probePair: null,
   lastProbeKey: '',
   routes: { view: 'probe', params: new URLSearchParams() },
   endingsView: { q: '', sort: 'title', page: 0 },
@@ -540,55 +541,33 @@ async function pickRandomAnalyzed(ctx = state.ctx) {
   throw new Error('Could not find a reachable article.');
 }
 
-// A random Article -> Article run should be playable in both wikis.  Start
-// from one Polish title chunk (Polish titles have a much higher exact-title
-// overlap with English than the other way round) and keep only titles that
-// also resolve in the English snapshot.  The ending itself may still be an
-// on-demand table, so this only checks that the article exists, not that a
-// table was precomputed.
-async function pickSharedArticles(count = 2, exclude = new Set()) {
-  const source = WIKI_CTX.pl;
-  const target = WIKI_CTX.en;
-  const [index, sourceUn, targetUn] = await Promise.all([
-    getTitleIndex(source),
-    getUnreachable(source),
-    getUnreachable(target),
-  ]);
-  const picked = [];
-  for (let attempt = 0; attempt < 12 && picked.length < count; attempt++) {
-    const c = Math.floor(Math.random() * index.chunks.length);
-    const chunk = await getTitleChunk(c, source);
-    const titles = Array.from(chunk.byTitle.keys());
-    const offset = Math.floor(Math.random() * titles.length);
-    for (let step = 0; step < titles.length && picked.length < count; step++) {
-      const title = titles[(offset + step) % titles.length];
-      if (exclude.has(title)) continue;
-      const sourceIdx = chunk.byTitle.get(title);
-      if (sourceUn.set.has(sourceIdx)) continue;
-      const other = await localTitleLookup(title, target);
-      if (!other || targetUn.set.has(other.idx)) continue;
-      exclude.add(title);
-      picked.push(title);
-    }
-  }
-  if (picked.length < count) {
-    throw new Error('Could not find two titles that exist in both the English and Polish snapshots.');
-  }
-  return picked;
-}
-
-// The generated pool avoids shard lookups on a cold cache.  Each row is
-// [title, mask], where mask 1/2 means a precomputed ending in EN/PL and 0 means
-// the title is available in both snapshots but has no precomputed table.
+// Wikipedia's interlanguage links are the only safe source for an
+// article -> article pair: identical spellings can be different concepts (EN
+// "Anthrax" is the disease, PL "Anthrax" is a disambiguation page).  The
+// generated pool stores [English title, Polish title, ending mask].
+//
+// The pool avoids shard lookups on a cold cache.  Mask 1/2 means the ending
+// has a precomputed table in EN/PL; 0 means neither wiki has one, so both can
+// offer an on-demand request.
 async function getSharedPool() {
   if (state.sharedPool) return state.sharedPool;
   const promise = (async () => {
-    const url = new URL('shared-titles.json', location.href).href;
-    const data = await fetchJSON(url);
-    if (!Array.isArray(data.titles)) throw new Error('Bad shared-title pool');
-    return data.titles.filter(
-      (row) => Array.isArray(row) && typeof row[0] === 'string' && row[0] && Number.isFinite(Number(row[1]))
-    ).map(([title, mask]) => [title, Number(mask) & 3]);
+    const url = new URL('shared-pairs.json.gz', location.href).href;
+    const raw = await fetchBytes(url);
+    // Static hosts differ: GitHub Pages serves the gzip bytes, while a host
+    // that applies Content-Encoding: gzip hands fetch the decompressed JSON.
+    const bytes = raw[0] === 0x1f && raw[1] === 0x8b ? await gunzip(raw) : raw;
+    const data = JSON.parse(new TextDecoder().decode(bytes));
+    if (!Array.isArray(data.pairs)) throw new Error('Bad shared-pair pool');
+    return data.pairs
+      .filter(
+        (row) =>
+          Array.isArray(row) &&
+          typeof row[0] === 'string' && row[0] &&
+          typeof row[1] === 'string' && row[1] &&
+          Number.isFinite(Number(row[2]))
+      )
+      .map(([en, pl, mask]) => ({ en, pl, mask: Number(mask) & 3 }));
   })();
   state.sharedPool = promise;
   try {
@@ -599,15 +578,34 @@ async function getSharedPool() {
   }
 }
 
-function pickSharedFromPool(pool, ctxs) {
-  const mask = ctxs.reduce((value, ctx) => value | (ctx.id === 'en' ? 1 : 2), 0);
-  const usable = pool.filter(([, m]) => (m & mask) !== 0);
-  const exact = pool.filter(([, m]) => (m & mask) === mask);
-  const endings = exact.length && Math.random() < 0.65 ? exact : usable.length ? usable : pool;
-  const end = endings[Math.floor(Math.random() * endings.length)][0];
-  const starts = pool.filter(([title]) => title !== end);
-  const start = starts[Math.floor(Math.random() * starts.length)][0];
-  return [start, end];
+// Pick one semantic pair for the ending and a different pair for the start.
+// Every row exists in both snapshots, so each selected wiki can resolve its
+// own title even when the English and Polish spellings differ.
+function pickSharedPair(pool, ctxs, { uncomputed = false } = {}) {
+  const need = ctxs.reduce((value, ctx) => value | (ctx.id === 'en' ? 1 : 2), 0);
+  const usable = pool.filter((pair) => (pair.mask & need) !== 0);
+  const exact = pool.filter((pair) => (pair.mask & need) === need);
+  const noTable = pool.filter((pair) => pair.mask === 0);
+  let endings;
+  if (uncomputed) {
+    endings = noTable;
+  } else if (exact.length && (Math.random() < 0.65 || !usable.length)) {
+    endings = exact;
+  } else {
+    endings = usable.length ? usable : pool;
+  }
+  if (!endings.length) throw new Error('No semantic pairs with the requested ending coverage.');
+  const end = endings[Math.floor(Math.random() * endings.length)];
+  let start = pool[Math.floor(Math.random() * pool.length)];
+  for (let attempt = 0; attempt < 8 && start === end; attempt++) {
+    start = pool[Math.floor(Math.random() * pool.length)];
+  }
+  if (start === end) start = pool.find((pair) => pair !== end) || end;
+  return {
+    en: { start: start.en, end: end.en },
+    pl: { start: start.pl, end: end.pl },
+    mask: end.mask,
+  };
 }
 
 async function getPageidBucket(b, ctx = state.ctx) {
@@ -1217,6 +1215,15 @@ function probeContexts(scope = state.probeScope) {
   return scopeWikis(scope).map((id) => WIKI_CTX[id]);
 }
 
+// Which wiki's titles the two form fields show.  A dual probe has an EN and a
+// PL title for the same concept, so the display language follows the page
+// unless a shared URL or a specific scope says otherwise.
+function displayWikiForScope(scope = state.probeScope, preferred = '') {
+  const value = normalizeScope(scope);
+  if (value !== 'both') return value;
+  return preferred === 'en' || preferred === 'pl' ? preferred : WIKI_ID;
+}
+
 function setProbeScope(scope, { updateHash = false } = {}) {
   scope = normalizeScope(scope);
   state.probeScope = scope;
@@ -1485,7 +1492,7 @@ function ondemandIssueUrl(title, requestId, startTitle = '', wiki = 'en') {
   return u.toString();
 }
 
-function bindOndemandRequestButtons(entries, startTitle = '') {
+function bindOndemandRequestButtons(entries, { pair = null, startTitle = '' } = {}) {
   $$('[data-request-wiki]', el.result).forEach((btn) => {
     btn.addEventListener('click', () => {
       const wait = ondemandCooldownRemaining();
@@ -1496,19 +1503,20 @@ function bindOndemandRequestButtons(entries, startTitle = '') {
       const entry = entries.find((e) => e.ctx.id === btn.dataset.requestWiki);
       if (!entry) return;
       const title = entry.title || norm(el.end.value);
+      const start = pair ? pair[entry.ctx.id].start : startTitle;
       const requestId = ondemandRequestId();
-      const issueUrl = ondemandIssueUrl(title, requestId, startTitle, entry.ctx.id);
+      const issueUrl = ondemandIssueUrl(title, requestId, start, entry.ctx.id);
       // `noopener` makes window.open() return null even when the tab opens, so
       // do not treat a null return as a blocked popup.  The waiting card always
       // offers a direct link to the issue.
       window.open(issueUrl, '_blank', 'noopener');
       localStorage.setItem(ONDEMAND_LAST_KEY, String(Date.now()));
-      showOndemandWaiting(title, requestId, issueUrl, entry.ctx.id);
+      showOndemandWaiting(title, requestId, issueUrl, entry.ctx.id, start, pair);
     });
   });
 }
 
-function showOndemandRequest(rawTitle, { startTitle = '', reroll = null, pending = null } = {}) {
+function showOndemandRequest(rawTitle, { startTitle = '', reroll = null, pending = null, pair = null, pairWiki = '' } = {}) {
   el.submit.disabled = false;
   const title = norm(rawTitle);
   if (!title) {
@@ -1528,29 +1536,37 @@ function showOndemandRequest(rawTitle, { startTitle = '', reroll = null, pending
     return;
   }
   const firstTitle = usable[0].title || title;
-  const pairTitle = startTitle && (usable.length === 1 || reroll) ? startTitle : '';
+  // A semantic pair has a different start and end title in each wiki, so show
+  // the pair on every request row instead of one shared pair line.
+  const pairTitle = !pair && startTitle && (usable.length === 1 || reroll) ? startTitle : '';
   const pairLine = pairTitle
     ? `<div class="ondemand-pair"><span>${reroll ? 'Random pair' : 'Start'}</span><b>${esc(pairTitle)}</b> → <b>${esc(firstTitle)}</b></div>`
     : '';
+  const heading = usable.length > 1
+    ? 'These articles have no precomputed table yet.'
+    : `“${esc(firstTitle)}” has no table yet.`;
   el.result.innerHTML = `<div class="ondemand-card">
     <div class="ondemand-icon"><svg><use href="#i-target"/></svg></div>
     <div class="ondemand-main">
       <div class="section-label"><span>Not precomputed yet</span><span class="aside">on-demand table</span></div>
-      <h2>“${esc(firstTitle)}” has no table yet.</h2>
+      <h2>${heading}</h2>
       <p>The site ships exact tables for thousands of endings in each wiki. You can request this one: a worker runs the same reverse BFS over that wiki's article graph, uploads the table to Hugging Face, and then this page can answer it like any other ending.</p>
       ${pairLine}
       <div class="ondemand-targets">
         ${usable
-          .map(
-            (e) => `<div class="ondemand-target">
+          .map((e) => {
+            const end = e.title || title;
+            const start = pair ? pair[e.ctx.id].start : startTitle;
+            return `<div class="ondemand-target">
               <span class="wiki-chip">${e.ctx.def.label}</span>
               <div class="ondemand-target-copy">
                 <strong>${esc(e.ctx.name)}</strong>
                 <span>${fmt(e.ctx.manifest?.endings || 0)} precomputed endings · ${fmt(e.ctx.manifest?.articles || 0)} articles</span>
+                ${start ? `<span class="ondemand-target-pair">${esc(start)} → <b>${esc(end)}</b></span>` : ''}
               </div>
               <button class="primary-btn small" type="button" data-request-wiki="${e.ctx.id}">Request table</button>
-            </div>`
-          )
+            </div>`;
+          })
           .join('')}
       </div>
       <div class="ondemand-actions">
@@ -1560,28 +1576,40 @@ function showOndemandRequest(rawTitle, { startTitle = '', reroll = null, pending
       <p class="ondemand-note">Anyone with a GitHub account can request a table. Opens a pre-filled issue; requests are limited to one per 10 seconds per user across both wikis. The local worker usually answers in seconds, and GitHub Actions takes over if it is offline.</p>
     </div>
   </div>`;
-  bindOndemandRequestButtons(usable, pairTitle);
+  bindOndemandRequestButtons(usable, { pair, startTitle });
   $('#od-check')?.addEventListener('click', async () => {
     showLoading('Checking the on-demand indexes…');
     await Promise.all(usable.map((e) => loadOndemand(e.ctx, true)));
-    await runProbe({ start: el.start.value.trim(), end: firstTitle, scope: state.probeScope });
+    const primaryWiki = displayWikiForScope(state.probeScope, pairWiki || usable[0].ctx.id);
+    await runProbe({
+      start: pair ? pair[primaryWiki].start : startTitle || el.start.value.trim(),
+      end: pair ? pair[primaryWiki].end : firstTitle,
+      startByWiki: pair ? { en: pair.en.start, pl: pair.pl.start } : null,
+      endByWiki: pair ? { en: pair.en.end, pl: pair.pl.end } : null,
+      pairWiki: primaryWiki,
+      scope: state.probeScope,
+    });
   });
   $('#od-reroll')?.addEventListener('click', () => {
     if (typeof reroll === 'function') reroll();
   });
 }
 
-function showOndemandWaiting(title, requestId, issueUrl, wiki = 'en') {
+function showOndemandWaiting(title, requestId, issueUrl, wiki = 'en', startTitle = '', pair = null) {
   const ctx = WIKI_CTX[wiki] || WIKI_CTX.en;
   const pollId = ++state.ondemandPoll;
   const seq = state.probeSeq;
   const started = Date.now();
+  const pairLine = startTitle
+    ? `<div class="ondemand-pair"><span>Requested pair</span><b>${esc(startTitle)}</b> → <b>${esc(title)}</b></div>`
+    : '';
   el.result.innerHTML = `<div class="ondemand-card waiting">
     <div class="ondemand-icon"><div class="spinner"></div></div>
     <div class="ondemand-main">
       <div class="section-label"><span>Waiting for the table worker</span><span class="aside">${esc(ctx.def.label)} · ${esc(requestId)}</span></div>
       <h2>Building the ${esc(ctx.name)} table for “${esc(title)}”.</h2>
       <p id="od-status">This usually takes a few seconds. You can leave this page; the table will be here when you come back.</p>
+      ${pairLine}
       <div class="ondemand-actions">
         <button class="primary-btn" id="od-check" type="button">Check again</button>
         <a class="ghost-btn" href="${esc(issueUrl)}" target="_blank" rel="noopener">Open the GitHub issue</a>
@@ -1591,7 +1619,28 @@ function showOndemandWaiting(title, requestId, issueUrl, wiki = 'en') {
   </div>`;
 
   const status = $('#od-status');
-  const timer = setInterval(async () => {
+  let timer = 0;
+  const finish = async (row) => {
+    clearInterval(timer);
+    const start = startTitle || el.start.value;
+    if (startTitle) setInput(el.start, startTitle);
+    setInput(el.end, row.t);
+    // Keep a semantic pair intact: the table that just arrived belongs to one
+    // wiki, but the other wiki may still be waiting for its own title.
+    if (pair) {
+      await runProbe({
+        start,
+        end: row.t,
+        startByWiki: { en: pair.en.start, pl: pair.pl.start },
+        endByWiki: { en: pair.en.end, pl: pair.pl.end },
+        pairWiki: wiki,
+        scope: state.probeScope,
+      });
+    } else {
+      await runProbe({ start, end: row.t, scope: state.probeScope });
+    }
+  };
+  timer = setInterval(async () => {
     if (pollId !== state.ondemandPoll || seq !== state.probeSeq || state.routes.view !== 'probe') {
       clearInterval(timer);
       return;
@@ -1616,41 +1665,38 @@ function showOndemandWaiting(title, requestId, issueUrl, wiki = 'en') {
     }
     if (pollId !== state.ondemandPoll || seq !== state.probeSeq) { clearInterval(timer); return; }
     const row = findEnding(title, ctx);
-    if (row) {
-      clearInterval(timer);
-      el.end.value = row.t;
-      await runProbe({ start: el.start.value, end: row.t, scope: state.probeScope });
-    }
+    if (row) await finish(row);
   }, 10000);
 
   $('#od-check')?.addEventListener('click', async () => {
     await loadOndemand(ctx, true);
     const row = findEnding(title, ctx);
     if (row) {
-      clearInterval(timer);
-      el.end.value = row.t;
-      await runProbe({ start: el.start.value, end: row.t, scope: state.probeScope });
+      await finish(row);
     } else {
       toast('Not ready yet. Tables usually appear within seconds; the fallback can take a few minutes.', 'error');
     }
   });
 }
 
-function appendProbePending(pending, startTitle = '') {
+function appendProbePending(pending, pair = null, fallbackStart = '') {
   const rows = pending
-    .map(
-      (r) => `<div class="probe-pending-row">
+    .map((r) => {
+      const end = r.title || norm(el.end.value);
+      const start = pair ? pair[r.ctx.id].start : fallbackStart;
+      const pairText = start ? `${esc(start)} → <strong>${esc(end)}</strong>` : `<strong>${esc(end)}</strong>`;
+      return `<div class="probe-pending-row">
         <span class="wiki-chip">${r.ctx.def.label}</span>
-        <span class="probe-pending-text"><strong>${esc(r.title || norm(el.end.value))}</strong> has no precomputed table in ${esc(r.ctx.name)}.</span>
+        <span class="probe-pending-text">${pairText} has no precomputed table in ${esc(r.ctx.name)}.</span>
         <button class="ghost-btn" type="button" data-request-wiki="${r.ctx.id}">Request table</button>
-      </div>`
-    )
+      </div>`;
+    })
     .join('');
   const box = document.createElement('div');
   box.className = 'probe-pending';
   box.innerHTML = `<span class="probe-pending-label">Also checked</span>${rows}`;
   el.result.appendChild(box);
-  bindOndemandRequestButtons(pending, startTitle);
+  bindOndemandRequestButtons(pending, { pair, startTitle: fallbackStart });
 }
 
 function wikiViewHref(view, params, ctx = state.ctx) {
@@ -1666,11 +1712,21 @@ function wikiViewHref(view, params, ctx = state.ctx) {
 }
 
 function probeShareUrl(res) {
-  return wikiViewHref(
-    'probe',
-    { start: res.start.title, end: res.end.t, seed: res.seed, scope: state.probeScope },
-    res.ctx
-  );
+  const pair = state.probePair;
+  const wiki = res.ctx.id;
+  const params = {
+    start: pair ? pair[wiki].start : res.start.title,
+    end: pair ? pair[wiki].end : res.end.t,
+    seed: res.seed,
+    scope: state.probeScope,
+  };
+  if (pair) {
+    params.pw = wiki;
+    const other = wiki === 'en' ? 'pl' : 'en';
+    params[`start_${other}`] = pair[other].start;
+    params[`end_${other}`] = pair[other].end;
+  }
+  return wikiViewHref('probe', params, res.ctx);
 }
 
 function linkRowsHtml(links, d, ctx = state.ctx) {
@@ -2019,10 +2075,45 @@ function renderProbeResults(results, seq) {
   });
 }
 
-async function runProbe({ start, end, seed = 1, updateHash = true, scope = state.probeScope, reroll = null }) {
+async function runProbe({
+  start,
+  end,
+  seed = 1,
+  updateHash = true,
+  scope = state.probeScope,
+  reroll = null,
+  startByWiki = null,
+  endByWiki = null,
+  pairWiki = '',
+}) {
   const seq = ++state.probeSeq;
   scope = normalizeScope(scope);
   setProbeScope(scope);
+  const hasPair = !!(startByWiki || endByWiki);
+  const pair = hasPair
+    ? {
+        en: { start: startByWiki?.en || start, end: endByWiki?.en || end },
+        pl: { start: startByWiki?.pl || start, end: endByWiki?.pl || end },
+      }
+    : null;
+  state.probePair = pair;
+  const displayWiki = displayWikiForScope(scope, pair ? pairWiki || state.inputWikiHint : '');
+  state.inputWikiHint = displayWiki;
+  const startFor = (ctx) => (pair ? pair[ctx.id].start : start);
+  const endFor = (ctx) => (pair ? pair[ctx.id].end : end);
+  const hashParams = (wiki) => {
+    const pairStart = pair ? pair[wiki].start : start;
+    const pairEnd = pair ? pair[wiki].end : end;
+    const params = { start: pairStart, end: pairEnd, seed };
+    if (scope !== 'both') params.scope = scope;
+    if (pair) {
+      params.pw = wiki;
+      const other = wiki === 'en' ? 'pl' : 'en';
+      if (pair[other].start !== pairStart) params[`start_${other}`] = pair[other].start;
+      if (pair[other].end !== pairEnd) params[`end_${other}`] = pair[other].end;
+    }
+    return params;
+  };
   endCombo?.close();
   startCombo?.close();
   const ctxs = probeContexts(scope);
@@ -2033,32 +2124,31 @@ async function runProbe({ start, end, seed = 1, updateHash = true, scope = state
       : `Probing ${ctxs[0].name}…`
   );
   try {
-    const results = await Promise.all(ctxs.map((ctx) => probeOneWiki(ctx, start, end, seed, seq)));
+    const results = await Promise.all(ctxs.map((ctx) => probeOneWiki(ctx, startFor(ctx), endFor(ctx), seed, seq)));
     if (seq !== state.probeSeq) return;
-    const ok = orderProbeResults(results.filter((r) => r.status === 'ok'), start, end);
+    const orderStart = pair ? pair[displayWiki].start : start;
+    const orderEnd = pair ? pair[displayWiki].end : end;
+    const ok = orderProbeResults(results.filter((r) => r.status === 'ok'), orderStart, orderEnd);
     const pending = results.filter((r) => r.status === 'pending');
     if (ok.length) {
       state.current = ok.map((r) => r.res);
       renderProbeResults(ok, seq);
-      if (pending.length) appendProbePending(pending, ok.length === 1 ? start : '');
+      if (pending.length) appendProbePending(pending, pair, orderStart);
       updateProbeHints(ok);
-      if (updateHash) {
-        const primary = ok[0].res;
-        const params = { start: primary.start.title, end: primary.end.t, seed };
-        if (scope !== 'both') params.scope = scope;
-        navigate('probe', params, true);
-      }
+      if (updateHash) navigate('probe', hashParams(displayWiki), true);
       window.scrollTo({ top: Math.max(0, el.result.getBoundingClientRect().top + window.scrollY - 90), behavior: 'smooth' });
       return;
     }
     if (pending.length) {
       state.current = null;
-      showOndemandRequest(end, { startTitle: start, pending, reroll });
-      if (updateHash) {
-        const params = { start, end };
-        if (scope !== 'both') params.scope = scope;
-        navigate('probe', params, true);
-      }
+      showOndemandRequest(orderEnd, {
+        startTitle: orderStart,
+        pending,
+        reroll,
+        pair,
+        pairWiki: displayWiki,
+      });
+      if (updateHash) navigate('probe', hashParams(displayWiki), true);
       return;
     }
     const noStart = results.filter((r) => r.status === 'no-start');
@@ -2074,7 +2164,7 @@ async function runProbe({ start, end, seed = 1, updateHash = true, scope = state
     const names = ctxs.map((c) => c.name).join(' or ');
     showError(
       'No matching ending',
-      `“${norm(end)}” is not an article in the selected ${names} snapshot${ctxs.length > 1 ? 's' : ''}. Check the spelling, or search for the title in the opposite wiki.`
+      `“${norm(pair ? pair[displayWiki].end : end)}” is not an article in the selected ${names} snapshot${ctxs.length > 1 ? 's' : ''}. Check the spelling, or search for the title in the opposite wiki.`
     );
   } finally {
     if (seq === state.probeSeq) el.submit.disabled = false;
@@ -2120,29 +2210,6 @@ function randomEndingPool(ctx = state.ctx) {
   return ctx.randomEndings;
 }
 
-// Prefer a random run whose ending already has a table in one of the selected
-// wikis.  The title still has to exist in every selected wiki, so a wiki
-// without a table can offer an on-demand request instead of being omitted.
-async function pickSharedEnding(ctxs, checkCtxs = [WIKI_CTX.en, WIKI_CTX.pl]) {
-  const sources = ctxs.filter((ctx) => randomEndingPool(ctx).length);
-  if (!sources.length) return '';
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const source = sources[Math.floor(Math.random() * sources.length)];
-    const pool = randomEndingPool(source);
-    const end = pool[Math.floor(Math.random() * pool.length)];
-    if (!end?.t) continue;
-    // The ending is already in its source wiki; only look up the others.
-    const others = checkCtxs.filter((ctx) => ctx !== source);
-    const found = await Promise.all(others.map((ctx) => localTitleLookup(end.t, ctx)));
-    if (!found.every(Boolean)) continue;
-    // A selected wiki may have a precomputed table for this title but no
-    // inlinks to it.  Random runs must not pick such an impossible ending.
-    if (ctxs.some((ctx) => Number(findEnding(end.t, ctx)?.n || 0) === 1)) continue;
-    return end.t;
-  }
-  return '';
-}
-
 async function randomPair(mode) {
   const buttons = $$(`[data-random-pair="${mode}"]`);
   if (!buttons.length || buttons.some((b) => b.disabled)) return;
@@ -2159,31 +2226,31 @@ async function randomPair(mode) {
       return;
     }
 
-    const ctxs = probeContexts();
+    const uncomputed = mode === 'article-article-uncomputed';
+    // The uncomputed mode exists to show both request cards, so run it in both
+    // wikis even if the scope control was left on English or Polish.
+    const scope = uncomputed ? 'both' : state.probeScope;
+    if (uncomputed) setProbeScope('both');
+    const ctxs = probeContexts(scope);
     await Promise.all(ctxs.map((ctx) => loadWiki(ctx)));
-    let aTitle, bTitle;
-    try {
-      const pool = await getSharedPool();
-      if (!pool.length) throw new Error('empty shared-title pool');
-      [aTitle, bTitle] = pickSharedFromPool(pool, ctxs);
-    } catch {
-      // The generated pool is an optimisation; fall back to resolving titles
-      // from the snapshot shards if it is missing or stale.
-      const precomputedEnd = await pickSharedEnding(ctxs);
-      const exclude = new Set(precomputedEnd ? [precomputedEnd] : []);
-      const picks = await pickSharedArticles(precomputedEnd ? 1 : 2, exclude);
-      aTitle = picks[0];
-      bTitle = precomputedEnd || picks[1];
-    }
-    setInput(el.start, aTitle);
-    setInput(el.end, bTitle);
-    state.inputWikiHint = WIKI_ID;
-    navigate('probe', { start: aTitle, end: bTitle }, true);
+    const pool = await getSharedPool();
+    if (!pool.length) throw new Error('The semantic EN<->PL pair pool is empty.');
+    const pair = pickSharedPair(pool, ctxs, { uncomputed });
+    const displayWiki = scope === 'both' ? WIKI_ID : scope;
+    const start = pair[displayWiki].start;
+    const end = pair[displayWiki].end;
+    setInput(el.start, start);
+    setInput(el.end, end);
+    state.inputWikiHint = displayWiki;
     await runProbe({
-      start: aTitle,
-      end: bTitle,
+      start,
+      end,
+      startByWiki: { en: pair.en.start, pl: pair.pl.start },
+      endByWiki: { en: pair.en.end, pl: pair.pl.end },
+      pairWiki: displayWiki,
       seed: Math.floor(Math.random() * 1e9),
-      reroll: () => randomPair('article-article'),
+      scope,
+      reroll: () => randomPair(mode),
     });
   } catch (e) {
     el.submit.disabled = false;
@@ -2981,7 +3048,10 @@ function renderExamples() {
       <svg><use href="#i-random"/></svg><b>Ending → ending</b><span class="chip-sub">both precomputed</span>
     </button>
     <button class="example-chip random-pair" type="button" data-random-pair="article-article">
-      <svg><use href="#i-random"/></svg><b>Article → article</b><span class="chip-sub">same title in EN + PL · on demand ok</span>
+      <svg><use href="#i-random"/></svg><b>Article → article</b><span class="chip-sub">semantic EN ↔ PL pair · on demand ok</span>
+    </button>
+    <button class="example-chip random-pair" type="button" data-random-pair="article-article-uncomputed">
+      <svg><use href="#i-random"/></svg><b>Article → article</b><span class="chip-sub">no table in EN or PL · request both</span>
     </button>`;
 }
 
@@ -2997,13 +3067,34 @@ async function onRoute() {
     const e = params.get('end');
     const scope = normalizeScope(params.get('scope') || state.probeScope);
     setProbeScope(scope);
+    const pairWiki = displayWikiForScope(scope, params.get('pw') || '');
+    const other = pairWiki === 'en' ? 'pl' : 'en';
+    const otherStart = params.get(`start_${other}`);
+    const otherEnd = params.get(`end_${other}`);
+    const hasPair = !!(otherStart || otherEnd);
+    const startByWiki = {};
+    const endByWiki = {};
+    if (s) startByWiki[pairWiki] = s;
+    if (e) endByWiki[pairWiki] = e;
+    if (otherStart) startByWiki[other] = otherStart;
+    if (otherEnd) endByWiki[other] = otherEnd;
     if (e) setInput(el.end, e);
     if (s) setInput(el.start, s);
     if (s && e) {
-      const key = `${s}|${e}|${params.get('seed') || 1}|${scope}`;
+      const key = `${s}|${e}|${otherStart || ''}|${otherEnd || ''}|${params.get('seed') || 1}|${scope}`;
       if (state.lastProbeKey !== key) {
         state.lastProbeKey = key;
-        await runProbe({ start: s, end: e, seed: Number(params.get('seed') || 1), updateHash: false, scope });
+        state.inputWikiHint = pairWiki;
+        await runProbe({
+          start: s,
+          end: e,
+          seed: Number(params.get('seed') || 1),
+          updateHash: false,
+          scope,
+          startByWiki: hasPair ? startByWiki : null,
+          endByWiki: hasPair ? endByWiki : null,
+          pairWiki,
+        });
       }
     }
   } else if (view === 'endings') {
@@ -3085,8 +3176,27 @@ function setupEvents() {
     btn.addEventListener('click', async () => {
       const next = normalizeScope(btn.dataset.probeScope);
       if (next === state.probeScope) return;
+      const prevWiki = displayWikiForScope(state.probeScope, state.inputWikiHint);
+      const saved = state.probePair;
+      const keepPair = saved &&
+        saved[prevWiki].start === el.start.value.trim() &&
+        saved[prevWiki].end === el.end.value.trim();
       setProbeScope(next, { updateHash: true });
-      if (el.start.value.trim() && el.end.value.trim()) {
+      if (keepPair) {
+        const nextWiki = displayWikiForScope(next, state.inputWikiHint);
+        setInput(el.start, saved[nextWiki].start);
+        setInput(el.end, saved[nextWiki].end);
+        state.inputWikiHint = nextWiki;
+        state.lastProbeKey = '';
+        await runProbe({
+          start: saved[nextWiki].start,
+          end: saved[nextWiki].end,
+          startByWiki: { en: saved.en.start, pl: saved.pl.start },
+          endByWiki: { en: saved.en.end, pl: saved.pl.end },
+          pairWiki: nextWiki,
+          scope: next,
+        });
+      } else if (el.start.value.trim() && el.end.value.trim()) {
         state.lastProbeKey = '';
         await runProbe({ start: el.start.value.trim(), end: el.end.value.trim(), scope: next });
       }
@@ -3113,9 +3223,11 @@ function setupEvents() {
     if (!start) { toast('Pick a start article first', 'error'); el.start.focus(); return; }
     startCombo?.close();
     endCombo?.close();
+    state.probePair = null;
     await runProbe({ start, end });
   });
   el.swap.addEventListener('click', () => {
+    state.probePair = null;
     const a = el.start.value;
     el.start.value = el.end.value;
     el.end.value = a;

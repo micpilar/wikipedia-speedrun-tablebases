@@ -9,12 +9,27 @@ The probe asks **both wikis by default**.  A title found in one wiki but missing
 from the other is still valid: the site omits the unavailable result and offers
 the on-demand request only for the wiki that actually has the article.
 
-The **Article → article** random run is built from titles that exist in both
-snapshots.  Its ending is preferably a precomputed ending in one of the selected
-wikis; when the other wiki has the article but no table, that wiki shows the
-normal request card instead of dropping the pair.  The pool is the generated
-`web/shared-titles.json` list (see `scripts/make_shared_pool.py`), so a cold
-random run does not have to search both title indexes shard by shard.
+The **Article → article** random run follows Wikipedia's interlanguage links:
+every row is an English article and its Polish counterpart, so the two wikis
+never fall back to same-spelling titles.  For example, the English disease
+article `Anthrax` pairs with Polish `Wąglik`, not with the Polish disambiguation
+page `Anthrax`.
+
+The default run prefers an ending that already has a precomputed table in the
+selected wikis; a wiki without a table shows the normal request card instead of
+dropping the pair.  The **no table in EN or PL** button forces a dual probe and
+picks an ending whose mask is 0, so both wikis offer request cards.
+
+The pool is generated from the Polish `langlinks` dump into
+`web/shared-pairs.json.gz` (see `scripts/make_shared_pool.py`), so a cold random
+run does not have to search both title indexes shard by shard:
+
+```sh
+scripts/download_langlinks.sh        # ~270 MB, once per snapshot; local only
+python3 scripts/make_shared_pool.py  # join the dump with both snapshots
+```
+
+The dump is never uploaded.  Only the compact pair pool ships with the app.
 
 ## The queue is GitHub issues
 

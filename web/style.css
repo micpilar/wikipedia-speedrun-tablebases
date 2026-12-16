@@ -418,6 +418,8 @@ html[data-motion="paused"] .hero-globe { animation-play-state: paused; }
 .ondemand-target-copy { flex: 1 1 220px; display: flex; flex-direction: column; gap: 1px; }
 .ondemand-target-copy strong { font-size: 12.5px; color: var(--ink-soft); }
 .ondemand-target-copy span { font-size: 10px; color: var(--dim); font-family: var(--mono); }
+.ondemand-target-copy span.ondemand-target-pair { font-family: var(--sans); font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.ondemand-target-copy span.ondemand-target-pair b { color: var(--ink-soft); font-weight: 600; }
 .ondemand-target .primary-btn { height: 36px; padding: 0 13px; font-size: 11px; }
 
 .result-hero { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 26px; align-items: center; padding: clamp(22px, 3.5vw, 36px); border-bottom: 1px solid var(--line-soft); }
