@@ -269,8 +269,9 @@ static, dependency-free browser application:
   the probe asks both by default and the **Probe in** control narrows it;
 - places the English and Polish result cards side by side on wide screens, so
   distances, paths and layer charts can be compared directly;
-- omits a wiki when the title does not exist there and offers the request card
-  only where it does, so a missing translation never produces a broken result.
+- resolves manual EN↔PL searches through Wikipedia interlanguage links, keeps
+  both results side by side, and shows a request action or clear status for any
+  selected wiki without a precomputed table instead of dropping it.
 
 There is no probe backend. All distance and path queries happen on the client. The
 data shards are served from the Hugging Face dataset with CORS enabled.
@@ -311,27 +312,36 @@ recorded with a `PerformanceObserver` for `longtask`.
 The 10,029 English and 9,391 Polish precomputed endings cover the vital-article
 lists, but either graph can answer any namespace-0 article. When a requested
 ending has no table, the site offers a pre-filled GitHub issue with a `Wiki: en`
-or `Wiki: pl` line. **Anyone with a GitHub account can submit one**; requests are
-serialized and limited to one per 10 seconds per author across both wikis (and at
-most three open requests). The issue title stays `[ending] Title`, so the Actions
-trigger is the same for both.
+or `Wiki: pl` line. When both selected wikis need a table, **Request both
+tables** opens one issue containing a separate `Wiki:` / `Ending:` / `Start:` /
+`Request ID:` block for each wiki. **Anyone with a GitHub account can submit
+one**; requests are serialized and limited to one per 10 seconds per author
+across both wikis (and at most three open requests). The issue title stays
+`[ending] Title`, so the Actions trigger is the same for both.
 
 The fast path is a worker on the machine that already has `graph/`, `pl/graph/`
 and `wtb`. Two systemd units run side by side:
 
-1. the wiki's worker claims its issue and resolves the title against that snapshot;
+1. the wiki's worker claims its work item — single-wiki issues use
+   `ondemand-processing`, while combined issues use per-wiki claim labels so the
+   English and Polish workers can compute in parallel — and resolves the title
+   against that snapshot;
 2. it runs the same reverse BFS used for the snapshot (about 4–8 s English, about 1 s Polish);
 3. it uploads the `.wtd` and its JSON metadata to `ondemand/` or `pl/ondemand/` on Hugging Face;
 4. it merges the new entry into that wiki's `index.json`;
-5. it comments the live probe URL on the issue and closes it.
+5. it comments the live probe URL and records its per-wiki outcome. A
+   single-wiki issue closes immediately; a combined issue closes once every
+   requested wiki has finished, with `ondemand-done` or `ondemand-failed` and
+   per-wiki labels recording each part.
 
 A typical local round trip is **8–15 seconds** in English and **4–10 seconds** in
 Polish, mostly upload time. Each worker publishes its own heartbeat
 (`ONDEMAND_WORKER`, `ONDEMAND_WORKER_PL`). If a heartbeat is older than three
 minutes, the matrixed [`ondemand`](.github/workflows/ondemand.yml) workflow takes
-over on GitHub Actions for that wiki. The fallback restores a **reverse-only**
-graph cache keyed by wiki (3.5 GB English) and drains the queue; it is slower
-because it must restore the graph and build `wtb` first.
+over on GitHub Actions for that wiki; a combined issue triggers both wiki jobs,
+and scheduled runs count it for both wikis. The fallback restores a
+**reverse-only** graph cache keyed by wiki (3.5 GB English) and drains the queue;
+it is slower because it must restore the graph and build `wtb` first.
 
 The workers are systemd user services with a small control script:
 

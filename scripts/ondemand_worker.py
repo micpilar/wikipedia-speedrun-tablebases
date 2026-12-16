@@ -198,7 +198,17 @@ class Worker:
         labels = set(req.get("label_names") or ())
         if q.DONE_LABEL in labels or q.FAILED_LABEL in labels:
             return True
-        if q.PROCESSING_LABEL not in labels:
+        multi = bool(req.get("multi"))
+        if multi:
+            if (
+                q.part_label("done", self.wiki) in labels
+                or q.part_label("failed", self.wiki) in labels
+            ):
+                return True
+            claim = q.part_label("processing", self.wiki)
+        else:
+            claim = q.PROCESSING_LABEL
+        if claim not in labels:
             return False
         try:
             age = (q.now_utc() - q.parse_time(req["updatedAt"])).total_seconds()
@@ -206,9 +216,9 @@ class Worker:
             age = 0
         if age < self.stale_claim:
             return True
-        log(f"taking over stale claim on #{req['number']} ({int(age)}s old)")
-        q.remove_label(self.repo, int(req["number"]), q.PROCESSING_LABEL)
-        req["label_names"].discard(q.PROCESSING_LABEL)
+        log(f"taking over stale claim {claim} on #{req['number']} ({int(age)}s old)")
+        q.remove_label(self.repo, int(req["number"]), claim)
+        req["label_names"].discard(claim)
         return False
 
     # ------------------------------------------------------------------- compute
@@ -252,6 +262,80 @@ class Worker:
             kept_meta.write_bytes(meta.read_bytes())
             return kept_wtd, kept_meta, elapsed
 
+    def complete_part(self, req: dict, ok: bool = True) -> None:
+        """Mark this wiki's work item done/failed.
+
+        Single-wiki issues keep the original close + global label behavior.
+        Combined issues record a per-wiki label and stay open until every
+        requested wiki has finished (done or failed).
+        """
+        issue = int(req["number"])
+        if req.get("multi"):
+            label = q.part_label("done" if ok else "failed", self.wiki)
+            q.add_label(self.repo, issue, label)
+            req.setdefault("label_names", set()).add(label)
+            self.finalize_multi(req)
+        else:
+            q.close(self.repo, issue)
+            q.add_label(self.repo, issue, q.DONE_LABEL if ok else q.FAILED_LABEL)
+
+    def finalize_multi(self, req: dict) -> bool:
+        """Close a combined issue once every requested wiki has finished."""
+        issue = int(req["number"])
+        wikis = req.get("wikis") or [self.wiki]
+        try:
+            labels, state = q.issue_state(self.repo, issue)
+        except Exception as exc:
+            log(f"#{issue}: cannot read issue labels: {exc}")
+            return False
+        done = [w for w in wikis if q.part_label("done", w) in labels]
+        failed = [w for w in wikis if q.part_label("failed", w) in labels]
+        finished = [
+            w
+            for w in wikis
+            if q.part_label("done", w) in labels
+            or q.part_label("failed", w) in labels
+        ]
+        if len(finished) < len(wikis):
+            return False
+        if (
+            state.upper() == "CLOSED"
+            or q.DONE_LABEL in labels
+            or q.FAILED_LABEL in labels
+        ):
+            return True
+        q.add_label(self.repo, issue, q.FAILED_LABEL if failed else q.DONE_LABEL)
+        q.close(self.repo, issue)
+        log(
+            f"#{issue}: finished combined request "
+            f"(done={','.join(done) or 'none'}, failed={','.join(failed) or 'none'})"
+        )
+        return True
+
+    def reconcile_multi(self, requests: list[dict]) -> None:
+        """Close combined issues whose last worker finished but did not close."""
+        seen: set[int] = set()
+        for req in requests:
+            if not req.get("multi"):
+                continue
+            issue = int(req["number"])
+            if issue in seen:
+                continue
+            seen.add(issue)
+            wikis = req.get("wikis") or []
+            labels = set(req.get("label_names") or ())
+            if not wikis:
+                continue
+            if all(
+                q.part_label("done", w) in labels
+                or q.part_label("failed", w) in labels
+                for w in wikis
+            ):
+                try:
+                    self.finalize_multi(req)
+                except Exception as exc:
+                    log(f"#{issue}: cannot finalize combined request: {exc}")
+
     def process_claimed(self, req: dict) -> None:
         issue = int(req["number"])
         requested = req["ending"]
@@ -272,8 +356,7 @@ class Worker:
                 issue,
                 f"This ending already has a table: {url}",
             )
-            q.close(self.repo, issue)
-            q.add_label(self.repo, issue, q.DONE_LABEL)
+            self.complete_part(req, True)
             log(f"#{issue}: already indexed as {found['title']} (node {found['idx']})")
             return
 
@@ -317,8 +400,7 @@ class Worker:
         if not created:
             lines.append("Another worker had already indexed this ending, so that entry was kept.")
         q.comment(self.repo, issue, "\n\n".join(lines))
-        q.close(self.repo, issue)
-        q.add_label(self.repo, issue, q.DONE_LABEL)
+        self.complete_part(req, True)
         log(f"#{issue}: published {entry['title']} (node {entry['idx']}) in {elapsed:.1f}s")
 
     def process_request(self, req: dict) -> str:
@@ -327,9 +409,20 @@ class Worker:
             return "skip"
 
         # Claim before the slower checks so a concurrent fallback job leaves it
-        # alone.  The label is also the stale-claim marker.
-        q.add_label(self.repo, issue, q.PROCESSING_LABEL)
-        req["label_names"].add(q.PROCESSING_LABEL)
+        # alone.  The label is also the stale-claim marker.  Combined requests
+        # use a per-wiki claim so the two wiki workers can run in parallel.
+        multi = bool(req.get("multi"))
+        if multi:
+            claim_label = q.part_label("processing", self.wiki)
+            q.add_label(self.repo, issue, claim_label)
+            q.add_label(self.repo, issue, q.PROCESSING_LABEL)
+            req.setdefault("label_names", set()).update(
+                {claim_label, q.PROCESSING_LABEL}
+            )
+        else:
+            claim_label = q.PROCESSING_LABEL
+            q.add_label(self.repo, issue, q.PROCESSING_LABEL)
+            req.setdefault("label_names", set()).add(q.PROCESSING_LABEL)
         status = "done"
         try:
             try:
@@ -357,14 +450,12 @@ class Worker:
                         f"You already have {rate.get('open_count', 0)} open requests "
                         f"(limit {self.max_open}). Please wait for one to finish and resubmit.",
                     )
-                    q.close(self.repo, issue)
-                    q.add_label(self.repo, issue, q.FAILED_LABEL)
+                    self.complete_part(req, False)
                     log(f"#{issue}: too many open requests")
                     return "done"
                 elif reason == "missing_author":
                     q.comment(self.repo, issue, "Could not identify the requesting GitHub account.")
-                    q.close(self.repo, issue)
-                    q.add_label(self.repo, issue, q.FAILED_LABEL)
+                    self.complete_part(req, False)
                     return "done"
                 else:
                     raise RetryLater(rate.get("error") or f"rate check failed: {reason}")
@@ -379,8 +470,7 @@ class Worker:
                 f"**{req['ending']}** is not a namespace-0 {self.wiki_name} Wikipedia article "
                 f"in the current snapshot. Check the spelling and try the exact article title.",
             )
-            q.close(self.repo, issue)
-            q.add_label(self.repo, issue, q.FAILED_LABEL)
+            self.complete_part(req, False)
             log(f"#{issue}: invalid title {req['ending']!r}")
         except Exception as exc:
             log(f"#{issue}: failed: {exc}")
@@ -391,13 +481,25 @@ class Worker:
                     f"The on-demand computation failed: `{exc}`\n\n"
                     f"Please resubmit the request in a moment.",
                 )
-                q.close(self.repo, issue)
-                q.add_label(self.repo, issue, q.FAILED_LABEL)
+                self.complete_part(req, False)
             except Exception as comment_exc:
                 log(f"#{issue}: could not report failure: {comment_exc}")
                 status = "retry"
         finally:
-            q.remove_label(self.repo, issue, q.PROCESSING_LABEL)
+            if multi:
+                q.remove_label(self.repo, issue, claim_label)
+                req.setdefault("label_names", set()).discard(claim_label)
+                try:
+                    labels, _ = q.issue_state(self.repo, issue)
+                    if q.PROCESSING_LABEL in labels and not any(
+                        q.part_label("processing", wiki) in labels
+                        for wiki in q.WIKIS
+                    ):
+                        q.remove_label(self.repo, issue, q.PROCESSING_LABEL)
+                except Exception as exc:
+                    log(f"#{issue}: cannot refresh processing label: {exc}")
+            else:
+                q.remove_label(self.repo, issue, q.PROCESSING_LABEL)
         return status
 
     # -------------------------------------------------------------------- modes
@@ -498,10 +600,10 @@ class Worker:
                     break
                 self.heartbeat()
                 try:
+                    all_requests = q.list_open_requests(self.repo)
+                    self.reconcile_multi(all_requests)
                     requests = [
-                        r
-                        for r in q.list_open_requests(self.repo)
-                        if r.get("wiki") == self.wiki
+                        r for r in all_requests if r.get("wiki") == self.wiki
                     ]
                 except Exception as exc:
                     log(f"cannot list requests: {exc}")

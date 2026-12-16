@@ -35,7 +35,8 @@ browsing in your browser. There is no query server.
 - A **Random** view samples only articles the pipeline actually analyzed.
 - **On-demand endings:** request any other article in **either wiki** and the
   matching local worker (or the GitHub Actions fallback) computes and publishes
-  its table. A title missing from one wiki is simply omitted from that result.
+  its table. A dual-wiki probe can request both tables in one combined issue;
+  a title missing from one wiki gets a status row instead of disappearing.
 
 ## Links
 

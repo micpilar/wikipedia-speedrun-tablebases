@@ -69,10 +69,26 @@ jobs:
           WIKI="$MATRIX_WIKI"
           RUN=true
           if [ "$EVENT" = "issues" ]; then
-            BODY_WIKI=$(printf '%s' "$ISSUE_BODY" | tr '[:upper:]' '[:lower:]' | sed -n 's/.*wiki:[[:space:]]*\(en\|pl\).*/\1/p' | head -1)
-            TITLE_WIKI=$(printf '%s' "$ISSUE_TITLE" | tr '[:upper:]' '[:lower:]' | sed -n 's/^\[ending[[:space:]]*\(en\|pl\)\].*/\1/p')
-            ISSUE_WIKI="${BODY_WIKI:-${TITLE_WIKI:-en}}"
-            [ "$ISSUE_WIKI" = "$WIKI" ] || RUN=false
+            RUN=$(python3 - "$WIKI" "$ISSUE_TITLE" "$ISSUE_BODY" <<'PY'
+          import re
+          import sys
+
+          wanted, title, body = (
+              sys.argv[1].strip().lower(),
+              sys.argv[2],
+              sys.argv[3],
+          )
+          wikis = []
+          for match in re.finditer(r"^\s*Wiki:\s*(en|pl)\b", body, re.I | re.M):
+              wiki = match.group(1).lower()
+              if wiki not in wikis:
+                  wikis.append(wiki)
+          if not wikis:
+              match = re.match(r"\[ending\s+(en|pl)\]", title, re.I)
+              wikis = [match.group(1).lower() if match else "en"]
+          print("true" if wanted in wikis else "false")
+          PY
+          )
           elif [ "$EVENT" = "workflow_dispatch" ]; then
             [ "$INPUT_WIKI" = "$WIKI" ] || RUN=false
           else
@@ -86,13 +102,18 @@ jobs:
           count = 0
           for item in json.load(sys.stdin):
               title = item.get("title", "")
-              match = re.match(r"\[ending(?:\s+(en|pl))?\]", title, re.I)
-              if not match:
-                  continue
               body = item.get("body") or ""
-              explicit = re.search(r"^\s*Wiki:\s*(en|pl)\b", body, re.I | re.M)
-              wiki = (explicit.group(1) if explicit else match.group(1) or "en").lower()
-              if wiki == wanted:
+              wikis = []
+              for match in re.finditer(r"^\s*Wiki:\s*(en|pl)\b", body, re.I | re.M):
+                  wiki = match.group(1).lower()
+                  if wiki not in wikis:
+                      wikis.append(wiki)
+              if not wikis:
+                  match = re.match(r"\[ending(?:\s+(en|pl))?\]", title, re.I)
+                  if not match:
+                      continue
+                  wikis = [(match.group(1) or "en").lower()]
+              if wanted in wikis:
                   count += 1
           print(count)
           PY
@@ -232,6 +253,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUE: ${{ github.event.issue.number }}
+          WIKI: ${{ matrix.wiki }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh issue comment "$ISSUE" --body "The GitHub Actions fallback failed. See the [Actions log]($RUN_URL)."
+          gh issue comment "$ISSUE" --body "The GitHub Actions fallback failed for **${WIKI}**. See the [Actions log]($RUN_URL)."

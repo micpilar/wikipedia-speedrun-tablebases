@@ -5,9 +5,13 @@ Any other namespace-0 article in either wiki can be requested from the site.
 This page describes how the request queue works, how the fast local worker and
 the GitHub Actions fallback coordinate, and how to operate both workers.
 
-The probe asks **both wikis by default**.  A title found in one wiki but missing
-from the other is still valid: the site omits the unavailable result and offers
-the on-demand request only for the wiki that actually has the article.
+The probe asks **both wikis by default**. Manual searches resolve titles through
+Wikipedia's interlanguage links, so English `Anthrax` maps to Polish `Wąglik`
+instead of the disambiguation page.  A title found in only one snapshot does not
+disappear: the other wiki gets a clear status row, and any selected wiki without
+a precomputed table offers its own request action.  When both selected wikis need
+a table, **Request both tables** opens one combined GitHub issue for both
+workers.
 
 The **Article → article** random run follows Wikipedia's interlanguage links:
 every row is an English article and its Polish counterpart, so the two wikis
@@ -34,15 +38,34 @@ The dump is never uploaded.  Only the compact pair pool ships with the app.
 ## The queue is GitHub issues
 
 When a title has no table, the site opens a pre-filled issue titled
-`[ending] Article title`.  The body starts with a `Wiki: en` or `Wiki: pl` line,
-followed by a `Request ID` and a `Requested from` URL.  Anyone with a GitHub
-account can submit one.
+`[ending] Article title`.  A single-wiki body starts with a `Wiki: en` or
+`Wiki: pl` line, followed by a `Request ID` and a `Requested from` URL.  A
+dual-wiki request keeps the same issue title prefix and carries one metadata
+block per wiki:
 
-The queue is the set of **open** issues whose titles start with `[ending]`.
-The worker for a wiki only looks at issues with that wiki's body marker; a
-request for one graph can never be computed against the other.  Each request is
-closed when its table is published, when the title is invalid, or when the
-request fails.
+```
+Wiki: en
+Ending: Anthrax
+Start: Poland
+Request ID: od-...-en
+
+Wiki: pl
+Ending: Wąglik
+Start: Polska
+Request ID: od-...-pl
+```
+
+Anyone with a GitHub account can submit one.  The queue is the set of **open**
+issues whose titles start with `[ending]`.  Each `Wiki:` block is one work item:
+the English worker only processes English blocks and the Polish worker only
+Polish blocks, using that block's ending, start title and request id.  A
+request for one graph can never be computed against the other.
+
+A single-wiki issue closes when its table is published, when the title is
+invalid, or when the request fails.  A combined issue stays open until every
+requested wiki has finished (done or failed), because each wiki records its own
+outcome; the shared done/failed label and closure happen only when the last part
+finishes.
 
 Requests created before Polish support have no `Wiki:` line and are treated as
 English.  `[ending pl] Article` is also accepted for compatibility, but the web
@@ -56,6 +79,9 @@ trigger matches.
 - **one submission every 10 seconds**, measured between issue creation times;
 - **at most three open requests** at a time.
 
+A combined issue is one submission and counts once toward both limits, even
+though it contains work for both wikis.
+
 The site also keeps a 10-second client-side cooldown, but the server-side check
 is authoritative: a user cannot bypass it by opening issues directly, by
 switching wikis, or by submitting while the worker is offline.
@@ -68,10 +94,15 @@ are closed with an explanatory comment.
 
 Two workers run on the machine that already has the graphs and the compiled
 `wtb` binary.  The English worker maps `graph/`, the Polish worker maps
-`pl/graph/`.  Each polls the issue queue every five seconds, claims an issue
-with the `ondemand-processing` label, resolves the title against that wiki's
+`pl/graph/`.  Each polls the issue queue every five seconds.  A single-wiki
+issue is claimed with `ondemand-processing`; a combined issue uses per-wiki
+claims (`ondemand-processing-en` / `ondemand-processing-pl`, plus the shared
+`ondemand-processing` marker while either part is active) so the two wiki
+workers can run in parallel.  The worker resolves its title against that wiki's
 snapshot, computes the reverse BFS, uploads the table, updates the wiki's
-on-demand index, comments the live probe URL, and closes the issue.
+on-demand index, comments the live probe URL, and marks its part done.  A
+single-wiki issue closes immediately; a combined issue closes only when every
+requested wiki has finished.
 
 Typical timings on the current laptop:
 
@@ -149,8 +180,10 @@ The Actions workflow runs one matrix job per wiki and reads that wiki's
 heartbeat.  It skips compute when the state is `online` and the heartbeat is at
 most **180 seconds** old.  Otherwise it takes over:
 
-- on an `issues.opened` event, for the issue's wiki only;
-- every 10 minutes on a schedule, for any wiki with queued requests;
+- on an `issues.opened` event, for every wiki named in the issue body (both
+  matrix jobs for a combined issue, one for a single-wiki issue);
+- every 10 minutes on a schedule, for any wiki with queued requests (a combined
+  open issue counts for both wikis);
 - on `workflow_dispatch`, for the selected wiki, even if the local worker is
   online.
 
@@ -163,9 +196,9 @@ snapshot date:
 On a cache miss it downloads `meta.txt`, `all_titles.bin`, `titles.bin`,
 `pageids.bin`, and `reverse.bin` from that wiki's Hugging Face graph directory,
 checks the article count against the wiki manifest, builds `wtb`, and then runs
-the same `ondemand_worker.py --drain --wiki <wiki>` loop.  A stale
-`ondemand-processing` label older than 15 minutes can be taken over, so a
-crashed worker does not strand an issue.
+the same `ondemand_worker.py --drain --wiki <wiki>` loop.  A stale per-wiki
+claim (or legacy `ondemand-processing` label) older than 15 minutes can be
+taken over, so a crashed worker does not strand an issue.
 
 If a worker is stopped cleanly, `./ondemand stop` writes an `offline` heartbeat
 for both wikis immediately, so the next issue triggers the fallback without
@@ -198,25 +231,35 @@ small JSON; the table payload is the only large file.
 
 | Label | Meaning |
 |---|---|
-| `ondemand-processing` | claimed by a worker or the fallback |
-| `ondemand-done` | table published and issue closed |
+| `ondemand-processing` | shared marker while any single or combined part is computing |
+| `ondemand-done` | requested table(s) published and issue closed |
 | `ondemand-failed` | invalid title or compute/upload failure |
+| `ondemand-processing-en` / `ondemand-processing-pl` | combined request claimed by that wiki's worker |
+| `ondemand-done-en` / `ondemand-done-pl` | that wiki's table was published or already existed |
+| `ondemand-failed-en` / `ondemand-failed-pl` | that wiki's part failed |
 
-A stale `ondemand-processing` label is removed automatically after 15 minutes.
+A stale per-wiki claim (or legacy `ondemand-processing` label) is removed
+automatically after 15 minutes.  The shared `ondemand-processing` label is
+cleared once no per-wiki claim remains.
 
 ## Failure handling
 
-- Unknown title or a redirect to a non-article: the issue is closed with an
-  explanation and `ondemand-failed`.
-- Compute or upload error: the issue is closed with the error and
-  `ondemand-failed`; the user can resubmit.
+- Unknown title or a redirect to a non-article: that wiki's part is marked
+  failed with an explanation.  A single-wiki issue closes with
+  `ondemand-failed`; in a combined issue the other wiki can still finish, and
+  the issue closes with `ondemand-failed` once every requested wiki is done or
+  failed.
+- Compute or upload error: the part is marked failed with the error and
+  `ondemand-failed` (as above); the user can resubmit or request the missing
+  wiki again.
 - If a worker dies mid-claim, the Actions fallback or the next worker start
   takes over after the stale-claim timeout.
 - If GitHub or Hugging Face is temporarily unavailable, the request stays
   queued; the worker retries on its next poll.
-- If a title exists in one wiki but not the other, the probe shows only the
-  available result; the request card is shown only for the wiki where the title
-  exists.
+- If a manual probe title is missing from one wiki, the available result stays
+  on screen and a status row explains the unavailable wiki instead of dropping
+  it.  A selected wiki without a precomputed table shows its own request action;
+  when both need tables, one combined issue can request both.
 
 ## Security notes
 

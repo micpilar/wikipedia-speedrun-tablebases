@@ -242,7 +242,7 @@ random runs exclude them as destinations.
 Any article can be an ending. The code's `wtb gen` command resolves the title,
 runs a reverse BFS, and writes a new `.wtd` in seconds. The published site's
 on-demand queue is open to everyone in both English and Polish, with one request
-per 10 seconds per GitHub author.
+per 10 seconds per GitHub author; one combined issue can request both wikis.
 
 ## Verification
 

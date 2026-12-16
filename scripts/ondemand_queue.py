@@ -30,6 +30,11 @@ DONE_LABEL = "ondemand-done"
 FAILED_LABEL = "ondemand-failed"
 
 
+def part_label(kind: str, wiki: str) -> str:
+    """Per-wiki state label used to coordinate combined requests."""
+    return f"ondemand-{kind}-{wiki}"
+
+
 def clean_title(raw: str) -> str:
     return re.sub(r"\s+", " ", str(raw).replace("_", " ")).strip()
 
@@ -80,6 +85,96 @@ def parse_request_id(body: str, issue_number: str = "") -> str:
     return f"issue-{issue_number}" if issue_number else ""
 
 
+def parse_wiki_blocks(body: str) -> list[dict]:
+    """Read ``Wiki:`` metadata blocks from an issue body.
+
+    A combined request has one block per wiki, for example::
+
+        Wiki: en
+        Ending: Anthrax
+        Start: Poland
+        Request ID: od-...-en
+
+        Wiki: pl
+        Ending: Wąglik
+        Start: Polska
+        Request ID: od-...-pl
+
+    Legacy single-wiki bodies start with ``Wiki: en`` and only carry a Request
+    ID and a ``Requested from`` URL; they parse as one block too.
+    """
+    blocks: list[dict] = []
+    current: dict | None = None
+    for raw in (body or "").splitlines():
+        line = raw.strip()
+        m = re.match(r"Wiki:\s*(en|pl)\b", line, re.I)
+        if m:
+            current = {"wiki": m.group(1).lower()}
+            blocks.append(current)
+            continue
+        if current is None:
+            continue
+        m = re.match(r"Ending:\s*(.+)$", line, re.I)
+        if m:
+            current["ending"] = clean_title(m.group(1))
+            continue
+        m = re.match(r"Start:\s*(.+)$", line, re.I)
+        if m:
+            current["start_title"] = clean_title(m.group(1))
+            continue
+        m = re.match(r"Request ID:\s*([A-Za-z0-9_-]+)", line, re.I)
+        if m:
+            current.setdefault("request_id", m.group(1))
+            continue
+    return blocks
+
+
+def parse_request_entries(
+    title: str, body: str, issue_number: str = ""
+) -> list[dict]:
+    """Return one work item per requested wiki.
+
+    A single-wiki issue yields one entry, preserving the original protocol.
+    A combined issue yields an entry for each ``Wiki:`` block, with its own
+    ending title, start title and request id.  The per-wiki ``Ending:``,
+    ``Start:`` and ``Request ID:`` fields take precedence over the issue title
+    and the legacy ``Requested from`` URL.
+    """
+    fallback_ending = issue_ending(title)
+    legacy_start = parse_start_title(body)
+    legacy_id = parse_request_id(body, issue_number)
+    entries: list[dict] = []
+    seen: set[str] = set()
+    for block in parse_wiki_blocks(body):
+        wiki = block.get("wiki", "")
+        if wiki not in WIKIS or wiki in seen:
+            continue
+        ending = clean_title(block.get("ending") or fallback_ending)
+        if not ending:
+            continue
+        seen.add(wiki)
+        entries.append(
+            {
+                "wiki": wiki,
+                "ending": ending,
+                "start_title": clean_title(
+                    block.get("start_title") or legacy_start
+                ),
+                "request_id": block.get("request_id") or legacy_id,
+            }
+        )
+    if not entries and fallback_ending:
+        entries.append(
+            {
+                "wiki": issue_wiki(title, body),
+                "ending": fallback_ending,
+                "start_title": legacy_start,
+                "request_id": legacy_id,
+            }
+        )
+    return entries
+
+
 def parse_time(value: str) -> datetime:
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
@@ -126,16 +221,28 @@ def list_open_requests(repo: str, limit: int = 100) -> list[dict]:
     )
     out = []
     for item in data:
-        ending = issue_ending(item.get("title", ""))
-        if not ending:
+        title = item.get("title", "")
+        body = item.get("body") or ""
+        entries = parse_request_entries(title, body, str(item.get("number", "")))
+        if not entries:
             continue
-        item["ending"] = ending
-        item["wiki"] = issue_wiki(item.get("title", ""), item.get("body") or "")
-        item["author_login"] = (item.get("author") or {}).get("login", "")
-        item["label_names"] = {x.get("name", "") for x in item.get("labels") or []}
-        item["request_id"] = parse_request_id(item.get("body") or "", str(item["number"]))
-        item["start_title"] = parse_start_title(item.get("body") or "")
-        out.append(item)
+        entries.sort(key=lambda entry: WIKIS.index(entry["wiki"]))
+        multi = len(entries) > 1
+        wikis = [entry["wiki"] for entry in entries]
+        for entry in entries:
+            row = dict(item)
+            row["ending"] = entry["ending"]
+            row["wiki"] = entry["wiki"]
+            row["author_login"] = (item.get("author") or {}).get("login", "")
+            row["label_names"] = {
+                x.get("name", "") for x in item.get("labels") or []
+            }
+            row["request_id"] = entry["request_id"]
+            row["start_title"] = entry["start_title"]
+            row["multi"] = multi
+            row["wikis"] = list(wikis)
+            row["parts"] = [dict(part) for part in entries]
+            out.append(row)
     out.sort(key=request_key)
     return out
 
@@ -225,6 +332,26 @@ def ensure_labels(repo: str) -> None:
         (DONE_LABEL, "0E8A16", "The table was published"),
         (FAILED_LABEL, "D93F0B", "The request could not be computed"),
     ]
+    for wiki, name in (("en", "English"), ("pl", "Polish")):
+        labels.extend(
+            [
+                (
+                    part_label("processing", wiki),
+                    "FBCA04",
+                    f"The {name} table in this request is being computed",
+                ),
+                (
+                    part_label("done", wiki),
+                    "0E8A16",
+                    f"The {name} table in this request was published",
+                ),
+                (
+                    part_label("failed", wiki),
+                    "D93F0B",
+                    f"The {name} table in this request could not be computed",
+                ),
+            ]
+        )
     for name, color, description in labels:
         subprocess.run(
             [
@@ -279,6 +406,23 @@ def close(repo: str, issue: int) -> None:
         capture_output=True,
         text=True,
     )
+
+
+def issue_state(repo: str, issue: int) -> tuple[set[str], str]:
+    """Return the current labels and state of one issue."""
+    data = gh_json(
+        [
+            "issue",
+            "view",
+            str(issue),
+            "--repo",
+            repo,
+            "--json",
+            "labels,state",
+        ]
+    )
+    labels = {x.get("name", "") for x in data.get("labels") or []}
+    return labels, str(data.get("state") or "")
 
 
 def set_variable(repo: str, name: str, value: str) -> bool:
