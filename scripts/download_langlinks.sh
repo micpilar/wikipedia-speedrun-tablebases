@@ -68,6 +68,7 @@ if [[ -z "$EXPECTED" ]]; then
   exit 1
 fi
 
+URL="$BASE/$REMOTE_FILE"
 if [[ -f "$FILE" ]]; then
   ACTUAL="$(md5sum "$FILE" | awk '{print $1}')"
   if [[ "$ACTUAL" == "$EXPECTED" ]]; then
@@ -75,16 +76,38 @@ if [[ -f "$FILE" ]]; then
     echo "size: $(du -h "$FILE" | cut -f1)"
     exit 0
   fi
-  echo "existing $FILE is incomplete or corrupt; resuming download"
+  REMOTE_SIZE="$(curl -fsIL --retry 3 --retry-delay 2 -A "$UA" "$URL" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')"
+  LOCAL_SIZE="$(stat -c%s "$FILE")"
+  if [[ -z "$REMOTE_SIZE" || "$LOCAL_SIZE" -ge "$REMOTE_SIZE" ]]; then
+    echo "existing $FILE is corrupt or complete with a bad checksum; restarting download"
+    rm -f "$FILE"
+  else
+    echo "existing $FILE is incomplete; resuming download"
+  fi
 fi
 
 echo "== $REMOTE_FILE -> $FILE =="
-curl -fL -C - --retry 10 --retry-delay 5 -A "$UA" -o "$FILE" "$BASE/$REMOTE_FILE"
+CURL_ARGS=(-fL --retry 10 --retry-delay 5 -A "$UA")
+if [[ -f "$FILE" ]]; then
+  curl "${CURL_ARGS[@]}" -C - -o "$FILE" "$URL" || {
+    echo "resume failed for $FILE; restarting from scratch"
+    rm -f "$FILE"
+    curl "${CURL_ARGS[@]}" -o "$FILE" "$URL"
+  }
+else
+  curl "${CURL_ARGS[@]}" -o "$FILE" "$URL"
+fi
 
 ACTUAL="$(md5sum "$FILE" | awk '{print $1}')"
 if [[ "$ACTUAL" != "$EXPECTED" ]]; then
-  echo "checksum mismatch for $FILE: expected '$EXPECTED', got '$ACTUAL'" >&2
-  exit 1
+  echo "checksum mismatch for $FILE after resume; retrying from scratch" >&2
+  rm -f "$FILE"
+  curl "${CURL_ARGS[@]}" -o "$FILE" "$URL"
+  ACTUAL="$(md5sum "$FILE" | awk '{print $1}')"
+  if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+    echo "checksum mismatch for $FILE: expected '$EXPECTED', got '$ACTUAL'" >&2
+    exit 1
+  fi
 fi
 
 echo

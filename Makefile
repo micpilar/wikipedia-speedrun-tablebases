@@ -9,7 +9,7 @@ OBJ := $(SRC:.cpp=.o)
 all: wtb
 
 wtb: $(OBJ)
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(OBJ) $(LDLIBS)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -fopenmp -o $@ $(OBJ) $(LDLIBS)
 
 src/%.o: src/%.cpp src/common.hpp src/commands.hpp
 	$(CXX) $(CXXFLAGS) -fopenmp -c -o $@ $<

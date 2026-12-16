@@ -34,7 +34,10 @@ permissions:
   issues: write
 
 concurrency:
-  group: ondemand-ending
+  # Queue/scheduled runs serialize (the latest pending run drains all open
+  # requests, so coalescing does not lose work).  Manual dispatches get their
+  # own group so they are never dropped by a queued event.
+  group: ondemand-ending-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'queue' }}
   cancel-in-progress: false
 
 env:
@@ -47,7 +50,9 @@ jobs:
     if: >
       github.event_name != 'issues' ||
       (github.event.issue != null &&
-       startsWith(github.event.issue.title, '[ending'))
+       (startsWith(github.event.issue.title, '[ending]') ||
+        startsWith(github.event.issue.title, '[ending en]') ||
+        startsWith(github.event.issue.title, '[ending pl]')))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -92,8 +97,8 @@ jobs:
           elif [ "$EVENT" = "workflow_dispatch" ]; then
             [ "$INPUT_WIKI" = "$WIKI" ] || RUN=false
           else
-            COUNT=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
-              --json title,body | python3 - "$WIKI" <<'PY'
+            COUNT=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 \
+              --json title,body,labels | python3 - "$WIKI" <<'PY'
           import json
           import re
           import sys
@@ -101,6 +106,14 @@ jobs:
           wanted = sys.argv[1]
           count = 0
           for item in json.load(sys.stdin):
+              labels = {x.get("name", "") for x in item.get("labels") or []}
+              if labels & {
+                  "ondemand-done",
+                  "ondemand-failed",
+                  f"ondemand-done-{wanted}",
+                  f"ondemand-failed-{wanted}",
+              }:
+                  continue
               title = item.get("title", "")
               body = item.get("body") or ""
               wikis = []

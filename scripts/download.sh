@@ -44,18 +44,60 @@ if [[ "$WIKI_DATE" != "latest" && "$SNAPSHOT" != "$WIKI_DATE" ]]; then
 fi
 echo "snapshot date: $SNAPSHOT"
 
+download_verified() {
+  local file="$1" url="$2" expected="$3"
+  local remote_size local_size actual
+  if [[ -f "$file" ]]; then
+    actual="$(md5sum "$file" | awk '{print $1}')"
+    if [[ "$actual" == "$expected" ]]; then
+      echo "ok $file (already verified, $(stat -c%s "$file") bytes)"
+      return 0
+    fi
+    # A corrupt file that already has the full remote size cannot be
+    # resumed: curl gets HTTP 416.  Restart only in that case.
+    remote_size="$(curl -fsIL --retry 3 --retry-delay 2 -A "$UA" "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')"
+    local_size="$(stat -c%s "$file")"
+    if [[ -z "$remote_size" || "$local_size" -ge "$remote_size" ]]; then
+      echo "existing $file is corrupt or complete with a bad checksum; restarting download"
+      rm -f "$file"
+    else
+      echo "existing $file is incomplete; resuming download"
+    fi
+  fi
+  local curl_args=(-fL --retry 10 --retry-delay 5 -A "$UA")
+  if [[ -f "$file" ]]; then
+    curl "${curl_args[@]}" -C - -o "$file" "$url" || {
+      echo "resume failed for $file; restarting from scratch"
+      rm -f "$file"
+      curl "${curl_args[@]}" -o "$file" "$url"
+    }
+  else
+    curl "${curl_args[@]}" -o "$file" "$url"
+  fi
+  actual="$(md5sum "$file" | awk '{print $1}')"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "checksum mismatch for $file after resume; retrying from scratch" >&2
+    rm -f "$file"
+    curl "${curl_args[@]}" -o "$file" "$url"
+    actual="$(md5sum "$file" | awk '{print $1}')"
+    if [[ "$actual" != "$expected" ]]; then
+      echo "checksum mismatch for $file: expected '$expected', got '$actual'" >&2
+      return 1
+    fi
+  fi
+  echo "ok $file ($(stat -c%s "$file") bytes)"
+}
+
 for table in "${TABLES[@]}"; do
   file="${PREFIX}-${table}.sql.gz"
   remote_file="${WIKI}-${SNAPSHOT}-${table}.sql.gz"
-  echo "== $file =="
-  curl -fL -C - --retry 10 --retry-delay 5 -A "$UA" -o "$file" "$BASE/$file"
   expected="$(awk -v f="$remote_file" '$2 == f { print $1; exit }' "$MD5_FILE")"
-  actual="$(md5sum "$file" | awk '{print $1}')"
-  if [[ -z "$expected" || "$expected" != "$actual" ]]; then
-    echo "checksum mismatch for $file: expected '$expected', got '$actual'" >&2
+  if [[ -z "$expected" ]]; then
+    echo "checksum list does not contain $remote_file" >&2
     exit 1
   fi
-  echo "ok $file ($(stat -c%s "$file") bytes)"
+  echo "== $file =="
+  download_verified "$file" "$BASE/$file" "$expected"
 done
 
 {

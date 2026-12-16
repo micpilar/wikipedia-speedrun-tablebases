@@ -46,6 +46,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <thread>
@@ -241,7 +242,7 @@ inline int parse_fields(std::string_view line, Field* out, int max_fields) {
             size_t start = i;
             while (i < n) {
                 if (line[i] == '\\') {
-                    i += 2;
+                    i += (i + 1 < n) ? 2 : 1;
                     continue;
                 }
                 if (line[i] == '\'') break;
@@ -272,19 +273,28 @@ inline int parse_fields(std::string_view line, Field* out, int max_fields) {
 
 inline int64_t field_i64(const Field& f) {
     if (f.null) return 0;
-    int64_t v = 0;
     bool neg = false;
     size_t i = 0;
     if (i < f.len && (f.p[i] == '-' || f.p[i] == '+')) {
         neg = f.p[i] == '-';
         ++i;
     }
+    uint64_t v = 0;
+    bool overflow = false;
     for (; i < f.len; ++i) {
         char c = f.p[i];
         if (c < '0' || c > '9') break;
-        v = v * 10 + (c - '0');
+        unsigned d = (unsigned)(c - '0');
+        if (v > (UINT64_MAX - d) / 10) {
+            overflow = true;
+            break;
+        }
+        v = v * 10 + d;
     }
-    return neg ? -v : v;
+    const uint64_t max_mag = neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+    if (overflow || v > max_mag) return neg ? INT64_MIN : INT64_MAX;
+    if (neg && v == (uint64_t)INT64_MAX + 1) return INT64_MIN;
+    return neg ? -(int64_t)v : (int64_t)v;
 }
 
 inline std::string unescape(std::string_view s) {
@@ -325,6 +335,16 @@ inline void normalize_title(std::string& s) {
 template <typename T>
 inline void write_pod(std::FILE* f, const T& v) {
     if (std::fwrite(&v, sizeof(T), 1, f) != 1) die("write failed");
+}
+
+inline void write_checked(std::FILE* f, const void* p, size_t n, const std::string& what) {
+    if (n && std::fwrite(p, 1, n, f) != n) die("write failed: " + what);
+}
+
+inline void close_checked(std::FILE* f, const std::string& what) {
+    bool ok = !std::ferror(f);
+    if (std::fclose(f) != 0) ok = false;
+    if (!ok) die("write failed: " + what);
 }
 
 inline std::FILE* create_file(const std::string& path) {
@@ -371,10 +391,9 @@ private:
     ZSTD_CCtx* ctx_ = nullptr;
 };
 
-inline void zstd_decompress(const void* src, size_t n, void* dst, size_t cap) {
+inline bool zstd_decompress(const void* src, size_t n, void* dst, size_t cap) {
     size_t r = ZSTD_decompress(dst, cap, src, n);
-    if (ZSTD_isError(r)) die(std::string("zstd decompress: ") + ZSTD_getErrorName(r));
-    if (r != cap) die("zstd decompress: unexpected size");
+    return !ZSTD_isError(r) && r == cap;
 }
 
 // ---------------------------------------------------------------------------
@@ -446,7 +465,12 @@ struct Graph {
             check(std::memcmp(h->magic, magic, 4) == 0, "bad graph magic");
             uint32_t nn = h->n;
             uint64_t mm_edges = h->m;
-            check(mm.size() == sizeof(GraphHeader) + (uint64_t)(nn + 1) * 4 + mm_edges * 4,
+            check(nn != NONE, "graph node count too large");
+            const uint64_t off_count = (uint64_t)nn + 1;
+            check(off_count <= (UINT64_MAX - sizeof(GraphHeader)) / 4 &&
+                      mm_edges <= (UINT64_MAX - sizeof(GraphHeader) - off_count * 4) / 4,
+                  "graph size overflow");
+            check(mm.size() == sizeof(GraphHeader) + off_count * 4 + mm_edges * 4,
                   "graph file size mismatch");
             if (n == 0) {
                 n = nn;
@@ -455,7 +479,10 @@ struct Graph {
                 check(n == nn && m == mm_edges, "forward/reverse graph mismatch");
             }
             *off = (const uint32_t*)(mm.data() + sizeof(GraphHeader));
-            *edge = *off + (nn + 1);
+            *edge = *off + off_count;
+            check((*off)[0] == 0 && (*off)[nn] == mm_edges, "bad graph offsets");
+            for (uint64_t i = 0; i < nn; ++i)
+                check((*off)[i] <= (*off)[i + 1], "bad graph offsets");
         };
         if (need_forward) load(fwd_file, "WTF1", &foff, &fedge);
         load(rev_file, "WTR1", &roff, &redge);
@@ -481,12 +508,19 @@ struct Titles {
         const TitlesHeader* h = (const TitlesHeader*)mm.data();
         check(std::memcmp(h->magic, "WTT1", 4) == 0, "bad titles magic");
         n = h->n;
+        check(n != NONE, "titles node count too large");
+        const uint64_t off_bytes = ((uint64_t)n + 1) * sizeof(uint64_t);
+        check(mm.size() >= sizeof(TitlesHeader) + off_bytes, "titles file too small");
         off = (const uint64_t*)(mm.data() + sizeof(TitlesHeader));
-        blob = (const char*)(off + (n + 1));
-        check((size_t)(blob - (const char*)mm.data()) <= mm.size(), "titles offset overflow");
+        blob = (const char*)(mm.data() + sizeof(TitlesHeader) + off_bytes);
+        const uint64_t blob_size = mm.size() - sizeof(TitlesHeader) - off_bytes;
+        check(off[0] == 0, "bad titles offsets");
+        for (uint32_t i = 0; i < n; ++i)
+            check(off[i] <= off[i + 1] && off[i + 1] <= blob_size, "bad titles offsets");
     }
 
     std::string_view get(uint32_t i) const {
+        check(i < n, "title index out of range");
         uint64_t a = off[i], b = off[i + 1];
         return std::string_view(blob + a, (size_t)(b - a));
     }
@@ -518,13 +552,22 @@ struct AllTitles {
         const AllTitlesHeader* h = (const AllTitlesHeader*)mm.data();
         check(std::memcmp(h->magic, "WTA1", 4) == 0, "bad all_titles magic");
         n = h->n;
+        check(n != NONE, "all_titles node count too large");
+        const uint64_t off_bytes = ((uint64_t)n + 1) * sizeof(uint64_t);
+        const uint64_t idx_bytes = (uint64_t)n * sizeof(uint32_t);
+        check(mm.size() >= sizeof(AllTitlesHeader) + off_bytes + idx_bytes,
+              "all_titles file too small");
         off = (const uint64_t*)(mm.data() + sizeof(AllTitlesHeader));
-        idx = (const uint32_t*)(off + (n + 1));
-        blob = (const char*)(idx + n);
-        check((size_t)(blob - (const char*)mm.data()) <= mm.size(), "all_titles overflow");
+        idx = (const uint32_t*)(mm.data() + sizeof(AllTitlesHeader) + off_bytes);
+        blob = (const char*)(mm.data() + sizeof(AllTitlesHeader) + off_bytes + idx_bytes);
+        const uint64_t blob_size = mm.size() - sizeof(AllTitlesHeader) - off_bytes - idx_bytes;
+        check(off[0] == 0, "bad all_titles offsets");
+        for (uint32_t i = 0; i < n; ++i)
+            check(off[i] <= off[i + 1] && off[i + 1] <= blob_size, "bad all_titles offsets");
     }
 
     std::string_view get(uint32_t i) const {
+        check(i < n, "all_titles index out of range");
         uint64_t a = off[i], b = off[i + 1];
         return std::string_view(blob + a, (size_t)(b - a));
     }
@@ -573,41 +616,72 @@ inline bool read_wtd_header(const std::string& path, WtdHeader& h) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
     bool ok = std::fread(&h, sizeof(h), 1, f) == 1;
+    long file_size = -1;
+    if (ok && std::fseek(f, 0, SEEK_END) == 0) file_size = std::ftell(f);
     std::fclose(f);
-    return ok && std::memcmp(h.magic, "WTD1", 4) == 0;
+    if (!ok || file_size < 0) return false;
+    if (std::memcmp(h.magic, "WTD1", 4) != 0 || h.version != 1) return false;
+    if (h.flags & ~1u) return false;
+    if (h.article_count == 0 || h.article_count == NONE) return false;
+    if (h.uncompressed_size != h.article_count) return false;
+    const uint64_t payload_size = (h.flags & 1) ? h.compressed_size : h.uncompressed_size;
+    if ((uint64_t)file_size != sizeof(WtdHeader) + payload_size) return false;
+    if (h.target_idx >= h.article_count) return false;
+    if (h.max_distance >= UNREACHABLE) return false;
+    uint64_t total = 0;
+    for (int d = 0; d < 256; ++d) total += h.counts[d];
+    if (total != h.article_count || h.counts[0] != 1) return false;
+    for (unsigned d = (unsigned)h.max_distance + 1; d < UNREACHABLE; ++d)
+        if (h.counts[d] != 0) return false;
+    return true;
 }
 
 // Loads a tablebase distance array.  Returns false if the file is missing or
 // inconsistent with the graph.
 inline bool load_wtd(const std::string& path, uint32_t expected_n, uint32_t expected_target,
                      WtdHeader& h, std::vector<uint8_t>& dist) {
+    if (!read_wtd_header(path, h)) return false;
+    if (h.article_count != expected_n || h.article_count == 0) return false;
+    if (expected_target != NONE && h.target_idx != expected_target) return false;
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
-    if (std::fread(&h, sizeof(h), 1, f) != 1) {
-        std::fclose(f);
-        return false;
-    }
-    if (std::memcmp(h.magic, "WTD1", 4) != 0 || h.article_count != expected_n ||
-        (expected_target != NONE && h.target_idx != expected_target)) {
-        std::fclose(f);
-        return false;
-    }
-    dist.resize(expected_n);
-    if (h.flags & 1) {
-        std::vector<uint8_t> comp((size_t)h.compressed_size);
-        if (std::fread(comp.data(), 1, comp.size(), f) != comp.size()) {
-            std::fclose(f);
-            return false;
-        }
-        zstd_decompress(comp.data(), comp.size(), dist.data(), dist.size());
-    } else {
-        if (std::fread(dist.data(), 1, dist.size(), f) != dist.size()) {
-            std::fclose(f);
-            return false;
+    bool ok = false;
+    if (std::fseek(f, (long)sizeof(WtdHeader), SEEK_SET) == 0) {
+        dist.resize(expected_n);
+        if (h.flags & 1) {
+            std::vector<uint8_t> comp((size_t)h.compressed_size);
+            ok = (comp.empty() || std::fread(comp.data(), 1, comp.size(), f) == comp.size()) &&
+                 zstd_decompress(comp.data(), comp.size(), dist.data(), dist.size());
+        } else {
+            ok = std::fread(dist.data(), 1, dist.size(), f) == dist.size();
         }
     }
     std::fclose(f);
-    return true;
+    return ok;
+}
+
+inline uint64_t parse_u64_arg(const char* opt, const char* value) {
+    std::string_view v(value ? value : "");
+    uint64_t out = 0;
+    auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), out, 10);
+    if (ec != std::errc() || p != v.data() + v.size())
+        die(std::string("invalid value for ") + opt + ": " + (value ? value : ""));
+    return out;
+}
+
+inline size_t parse_size_arg(const char* opt, const char* value) {
+    uint64_t v = parse_u64_arg(opt, value);
+    if (v > (uint64_t)SIZE_MAX) die(std::string("value too large for ") + opt);
+    return (size_t)v;
+}
+
+inline int parse_int_arg(const char* opt, const char* value) {
+    std::string_view v(value ? value : "");
+    int out = 0;
+    auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), out, 10);
+    if (ec != std::errc() || p != v.data() + v.size())
+        die(std::string("invalid value for ") + opt + ": " + (value ? value : ""));
+    return out;
 }
 
 inline std::string json_escape(std::string_view s) {

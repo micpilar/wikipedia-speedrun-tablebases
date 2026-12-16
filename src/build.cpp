@@ -128,7 +128,7 @@ void load_redirects(const std::string& path, const PageStore& ps, const TitleMap
         ++rows;
         int64_t ns = field_i64(f[1]);
         if (ns != 0) continue;
-        if (nf >= 4 && f[3].len != 0) continue;  // interwiki redirect
+        if (nf >= 4 && !f[3].null && f[3].len != 0) continue;  // interwiki redirect
         int64_t from = field_i64(f[0]);
         if (from <= 0 || from > (int64_t)ps.max_page_id) continue;
         std::string title = unescape(std::string_view(f[2].p, f[2].len));
@@ -156,23 +156,28 @@ struct Resolver {
     uint32_t resolve(uint32_t pid) {
         if (pid == 0 || pid > ps.max_page_id) return NONE;
         if (resolved[pid] != NONE) return resolved[pid];
+        constexpr uint32_t VISITING = NONE - 1;
         uint32_t cur = pid;
-        uint32_t path[64];
-        int n = 0;
+        std::vector<uint32_t> path;
         uint32_t result = NONE;
-        for (int step = 0; step < 64; ++step) {
+        while (cur != 0 && cur <= ps.max_page_id) {
             uint32_t idx = pageid_to_idx[cur];
             if (idx != NONE) {
                 result = idx;
                 break;
             }
+            if (resolved[cur] != NONE) {
+                result = resolved[cur] == VISITING ? NONE : resolved[cur];
+                break;
+            }
             uint32_t nxt = redir[cur];
             if (nxt == 0 || nxt == cur) break;
-            path[n++] = cur;
+            resolved[cur] = VISITING;
+            path.push_back(cur);
             cur = nxt;
         }
+        for (uint32_t p : path) resolved[p] = result;
         resolved[pid] = result;
-        for (int i = 0; i < n; ++i) resolved[path[i]] = result;
         return result;
     }
 };
@@ -242,9 +247,9 @@ void write_titles(const std::string& dir, const std::vector<uint32_t>& arts,
     std::memcpy(h.magic, "WTT1", 4);
     h.n = n;
     write_pod(f, h);
-    if (n) std::fwrite(offs.data(), sizeof(uint64_t), offs.size(), f);
-    if (!blob.empty()) std::fwrite(blob.data(), 1, blob.size(), f);
-    std::fclose(f);
+    write_checked(f, offs.data(), offs.size() * sizeof(uint64_t), dir + "/titles.bin");
+    write_checked(f, blob.data(), blob.size(), dir + "/titles.bin");
+    close_checked(f, dir + "/titles.bin");
     std::fprintf(stderr, "titles: %u articles, %.1f MB\n", n, blob.size() / 1e6);
 }
 
@@ -258,8 +263,8 @@ void write_pageids(const std::string& dir, const std::vector<uint32_t>& arts,
     std::memcpy(h.magic, "WTP1", 4);
     h.n = n;
     write_pod(f, h);
-    if (n) std::fwrite(ids.data(), 4, n, f);
-    std::fclose(f);
+    write_checked(f, ids.data(), (size_t)n * 4, dir + "/pageids.bin");
+    close_checked(f, dir + "/pageids.bin");
 }
 
 void write_all_titles(const std::string& dir, const PageStore& ps, Resolver& resolver) {
@@ -287,12 +292,10 @@ void write_all_titles(const std::string& dir, const PageStore& ps, Resolver& res
     std::memcpy(h.magic, "WTA1", 4);
     h.n = n;
     write_pod(f, h);
-    if (n) {
-        std::fwrite(offs.data(), sizeof(uint64_t), offs.size(), f);
-        std::fwrite(idx.data(), 4, idx.size(), f);
-    }
-    if (!blob.empty()) std::fwrite(blob.data(), 1, blob.size(), f);
-    std::fclose(f);
+    write_checked(f, offs.data(), offs.size() * sizeof(uint64_t), dir + "/all_titles.bin");
+    write_checked(f, idx.data(), idx.size() * 4, dir + "/all_titles.bin");
+    write_checked(f, blob.data(), blob.size(), dir + "/all_titles.bin");
+    close_checked(f, dir + "/all_titles.bin");
     std::fprintf(stderr, "all_titles: %u namespace-0 titles, %.1f MB\n", n, blob.size() / 1e6);
 }
 
@@ -352,7 +355,7 @@ void build_edges(const std::string& path, const std::vector<uint32_t>& pageid_to
     if (!buf.empty()) {
         if (std::fwrite(buf.data(), 4, buf.size(), f) != buf.size()) die("edge write failed");
     }
-    std::fclose(f);
+    close_checked(f, out_path);
     std::fprintf(stderr,
                  "pagelinks: raw %llu, kept %llu (skip ns %llu, source %llu, target %llu, "
                  "self %llu)\n",
@@ -430,9 +433,9 @@ void build_csr(const std::string& edge_path, const std::string& out_dir, uint32_
         h.n = n;
         h.m = new_m;
         write_pod(f, h);
-        std::fwrite(noff.data(), 4, noff.size(), f);
-        if (new_m) std::fwrite(fwd.data(), 4, new_m, f);
-        std::fclose(f);
+        write_checked(f, noff.data(), noff.size() * 4, out_dir + "/forward.bin");
+        write_checked(f, fwd.data(), (size_t)new_m * 4, out_dir + "/forward.bin");
+        close_checked(f, out_dir + "/forward.bin");
     }
 
     std::fprintf(stderr, "csr: building reverse graph\n");
@@ -457,9 +460,9 @@ void build_csr(const std::string& edge_path, const std::string& out_dir, uint32_
         h.n = n;
         h.m = new_m;
         write_pod(f, h);
-        std::fwrite(roff.data(), 4, roff.size(), f);
-        if (new_m) std::fwrite(redge.data(), 4, new_m, f);
-        std::fclose(f);
+        write_checked(f, roff.data(), roff.size() * 4, out_dir + "/reverse.bin");
+        write_checked(f, redge.data(), (size_t)new_m * 4, out_dir + "/reverse.bin");
+        close_checked(f, out_dir + "/reverse.bin");
     }
 
     st.edges = new_m;
@@ -494,7 +497,7 @@ void write_meta(const std::string& dir, size_t namespace0_pages, uint32_t n, con
     std::fprintf(f, "articles_with_no_inlinks %llu\n", (unsigned long long)st.no_in);
     std::fprintf(f, "articles_with_no_outlinks %llu\n", (unsigned long long)st.no_out);
     std::fprintf(f, "isolated_articles %llu\n", (unsigned long long)st.isolated);
-    std::fclose(f);
+    close_checked(f, dir + "/meta.txt");
 }
 
 void print_top_inlinks(const std::string& graph_dir, const CsrStats& st) {
@@ -533,7 +536,7 @@ int cmd_build(int argc, char** argv) {
         std::string a = argv[i];
         if (a == "--dumps" && i + 1 < argc) dumps = argv[++i];
         else if (a == "--out" && i + 1 < argc) graph = argv[++i];
-        else if (a == "--threads" && i + 1 < argc) threads = std::atoi(argv[++i]);
+        else if (a == "--threads" && i + 1 < argc) threads = parse_int_arg("--threads", argv[++i]);
         else if (a == "--date" && i + 1 < argc) dump_date = argv[++i];
         else if (a == "--prefix" && i + 1 < argc) prefix = argv[++i];
         else die("unknown build option: " + a);

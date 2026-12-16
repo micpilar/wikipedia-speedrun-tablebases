@@ -3,9 +3,10 @@
 
 The laptop worker and the GitHub Actions fallback both call this module so a
 table is published exactly once and the index is updated with optimistic
-concurrency.  The table files have unique names, so they can be uploaded in one
-commit; the index is a shared file, so it is re-read and retried if another
-writer moved the dataset head in the meantime.
+concurrency.  Tables are named by node id (``<idx>.wtd``/``<idx>.json``), so the
+same ending/snapshot always maps to one idempotent pair of paths; the index is a
+shared file, so it is re-read and retried if another writer moved the dataset
+head in the meantime.
 """
 
 from __future__ import annotations
@@ -33,7 +34,10 @@ def index_path(wiki: str = "en") -> str:
 
 
 def table_path(wiki: str, name: str) -> str:
-    return ("ondemand/" if (wiki or "en") == "en" else f"{wiki}/ondemand/") + name
+    wiki = (wiki or "en").lower()
+    if wiki not in ("en", "pl"):
+        raise ValueError(f"unknown wiki: {wiki}")
+    return ("ondemand/" if wiki == "en" else f"{wiki}/ondemand/") + name
 
 
 def _prepare_hf() -> None:
@@ -80,6 +84,28 @@ def read_index(dataset: str, token: str | None = None, wiki: str = "en") -> dict
 def is_conflict(exc: Exception) -> bool:
     response = getattr(exc, "response", None)
     return getattr(response, "status_code", None) in (409, 412, 428)
+
+
+def is_retryable(exc: BaseException) -> bool:
+    """Return True for errors that are likely transient.
+
+    Hugging Face outages, rate limits, and network failures must leave the
+    request queued (``RetryLater``) instead of permanently failing it.
+    """
+    try:
+        import requests
+    except Exception:  # pragma: no cover - requests ships with huggingface_hub
+        requests = None
+    if requests is not None and isinstance(
+        exc, (requests.ConnectionError, requests.Timeout)
+    ):
+        return True
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        return status in (408, 429) or 500 <= status < 600
+    name = type(exc).__name__.lower()
+    return "timeout" in name or "connection" in name
 
 
 def upload_table(
@@ -136,8 +162,14 @@ def merge_index(
 
     _prepare_hf()
     for attempt in range(retries):
-        info = api.dataset_info(dataset)
-        index = fetch_index(api, dataset, revision=info.sha, wiki=wiki)
+        try:
+            info = api.dataset_info(dataset)
+            index = fetch_index(api, dataset, revision=info.sha, wiki=wiki)
+        except Exception as exc:
+            if attempt == retries - 1 or not is_retryable(exc):
+                raise
+            time.sleep(min(1.0 + attempt, 6.0))
+            continue
         existing = oi.find_entry(index, entry["title"], dump_date)
         if existing:
             return existing, False
@@ -160,7 +192,9 @@ def merge_index(
                 )
                 return entry, True
             except Exception as exc:
-                if attempt == retries - 1 or not is_conflict(exc):
+                if attempt == retries - 1 or not (
+                    is_conflict(exc) or is_retryable(exc)
+                ):
                     raise
                 time.sleep(min(1.0 + attempt, 6.0))
     raise RuntimeError(f"could not update {index_path(wiki)}")

@@ -157,9 +157,10 @@ def build_endings(graph_dir: str, index_dir: str, out: str) -> dict:
 def build_unreachable(endings_dir: str, index_dir: str, out: str) -> dict:
     """Write the node ids that have no path to any ending.
 
-    Every table in this snapshot marks the same 2,181 nodes unreachable, so one
-    table is enough.  The browser generator uses this list to sample only from
-    articles that have a finite distance to every precomputed ending.
+    Every table in this snapshot marks the same unreachable core, except a few
+    anomalous endings (for example, articles with no inlinks) that mark almost
+    every node unreachable.  Pick the table with the smallest unreachable count
+    so an outlier cannot poison the browser's exclusion list.
     """
     rows = []
     with open(os.path.join(index_dir, "metadata.jsonl"), encoding="utf-8") as f:
@@ -169,7 +170,13 @@ def build_unreachable(endings_dir: str, index_dir: str, out: str) -> dict:
                 rows.append(json.loads(line))
     if not rows:
         raise ValueError("no ending metadata found")
-    row = min(rows, key=lambda r: r["target_idx"])
+    row = min(
+        rows,
+        key=lambda r: (
+            int(r.get("unreachable", r.get("u", 0))),
+            int(r["target_idx"]),
+        ),
+    )
     idx = row["target_idx"]
     path = os.path.join(endings_dir, f"{idx & 0xFF:02x}", f"{idx}.wtd")
     with open(path, "rb") as f:

@@ -26,11 +26,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -110,7 +112,9 @@ class Worker:
         self.last_seconds = 0.0
         self._last_heartbeat = 0.0
         self._heartbeat_warned = False
+        self.deadline: float | None = None
 
+        self.cleanup_stale_temp_dirs()
         if not self.wtb.is_file():
             raise SystemExit(f"ondemand_worker: missing wtb binary: {self.wtb}")
         if not (self.graph / "meta.txt").is_file():
@@ -153,6 +157,8 @@ class Worker:
 
     def resolve_title(self, title: str) -> tuple[int, str] | None:
         """Return ``(node id, canonical title)`` or None for an unknown title."""
+        if not q.valid_title(title):
+            return None
         with tempfile.TemporaryDirectory(prefix="wtb-resolve-") as td:
             endings = Path(td) / "endings.txt"
             endings.write_text(title + "\n", encoding="utf-8")
@@ -172,7 +178,10 @@ class Worker:
             if not line.strip():
                 continue
             idx, _, canonical = line.partition("\t")
-            return int(idx), canonical.strip()
+            try:
+                return int(idx), canonical.strip()
+            except ValueError as exc:
+                raise RuntimeError(f"unexpected wtb gen output: {line!r}") from exc
         return None
 
     def fetch_index(self) -> dict:
@@ -216,13 +225,41 @@ class Worker:
             age = 0
         if age < self.stale_claim:
             return True
+        # Re-read the issue before stealing a claim: the list snapshot may be
+        # stale, and another worker may have finished or refreshed it.
+        try:
+            current_labels, current_state = q.issue_state(self.repo, int(req["number"]))
+        except Exception as exc:
+            log(f"#{req['number']}: cannot verify stale claim: {exc}")
+            return True
+        if current_state.upper() == "CLOSED" or claim not in current_labels:
+            return True
         log(f"taking over stale claim {claim} on #{req['number']} ({int(age)}s old)")
         q.remove_label(self.repo, int(req["number"]), claim)
         req["label_names"].discard(claim)
         return False
 
     # ------------------------------------------------------------------- compute
-    def compute(self, title: str, dump_date: str) -> tuple[Path, Path, float]:
+    @staticmethod
+    def cleanup_stale_temp_dirs(max_age: float = 3600.0) -> None:
+        """Remove temporary directories left behind by a killed worker."""
+        tmp = Path(tempfile.gettempdir())
+        cutoff = time.time() - max_age
+        for pattern in ("wtb-ondemand-*", "wtb-publish-*", "wtb-resolve-*"):
+            try:
+                candidates = list(tmp.glob(pattern))
+            except OSError:
+                continue
+            for path in candidates:
+                try:
+                    if path.is_dir() and path.stat().st_mtime < cutoff:
+                        shutil.rmtree(path, ignore_errors=True)
+                except OSError:
+                    pass
+
+    @contextmanager
+    def computed(self, title: str, dump_date: str):
+        """Generate a table and yield its files inside a managed temp dir."""
         with tempfile.TemporaryDirectory(prefix="wtb-ondemand-") as td:
             endings = Path(td) / "endings.txt"
             out = Path(td) / "out"
@@ -242,8 +279,21 @@ class Worker:
                 dump_date,
                 "--force",
             ]
+            timeout = 600.0
+            if self.deadline is not None:
+                remaining = self.deadline - time.monotonic()
+                if remaining <= 5:
+                    raise RetryLater("time budget reached before compute")
+                timeout = min(timeout, remaining)
             started = time.monotonic()
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            try:
+                proc = subprocess.run(
+                    cmd, capture_output=True, text=True, timeout=timeout
+                )
+            except subprocess.TimeoutExpired as exc:
+                if self.deadline is not None and timeout < 600.0:
+                    raise RetryLater("time budget reached during compute") from exc
+                raise RuntimeError("wtb gen timed out") from exc
             elapsed = time.monotonic() - started
             if proc.returncode != 0:
                 raise RuntimeError(proc.stderr.strip() or "wtb gen failed")
@@ -254,13 +304,7 @@ class Worker:
             meta = wtd.with_suffix(".json")
             if not meta.is_file():
                 raise RuntimeError(f"missing metadata: {meta}")
-            # Keep the files after the temporary directory disappears.
-            keep = Path(tempfile.mkdtemp(prefix="wtb-publish-"))
-            kept_wtd = keep / wtd.name
-            kept_meta = keep / meta.name
-            kept_wtd.write_bytes(wtd.read_bytes())
-            kept_meta.write_bytes(meta.read_bytes())
-            return kept_wtd, kept_meta, elapsed
+            yield wtd, meta, elapsed
 
     def complete_part(self, req: dict, ok: bool = True) -> None:
         """Mark this wiki's work item done/failed.
@@ -276,8 +320,22 @@ class Worker:
             req.setdefault("label_names", set()).add(label)
             self.finalize_multi(req)
         else:
-            q.close(self.repo, issue)
-            q.add_label(self.repo, issue, q.DONE_LABEL if ok else q.FAILED_LABEL)
+            label = q.DONE_LABEL if ok else q.FAILED_LABEL
+            try:
+                q.close(self.repo, issue)
+            except Exception:
+                # Closing is idempotent in practice: if another worker already
+                # closed the issue, treat this as success and still label it.
+                try:
+                    _, state = q.issue_state(self.repo, issue)
+                except Exception:
+                    raise
+                if state.upper() != "CLOSED":
+                    raise
+            try:
+                q.add_label(self.repo, issue, label)
+            except Exception as exc:
+                log(f"#{issue}: closed but could not add {label}: {exc}")
 
     def finalize_multi(self, req: dict) -> bool:
         """Close a combined issue once every requested wiki has finished."""
@@ -298,14 +356,22 @@ class Worker:
         ]
         if len(finished) < len(wikis):
             return False
-        if (
-            state.upper() == "CLOSED"
-            or q.DONE_LABEL in labels
-            or q.FAILED_LABEL in labels
-        ):
+        if state.upper() == "CLOSED":
             return True
-        q.add_label(self.repo, issue, q.FAILED_LABEL if failed else q.DONE_LABEL)
-        q.close(self.repo, issue)
+        global_label = q.FAILED_LABEL if failed else q.DONE_LABEL
+        if q.DONE_LABEL not in labels and q.FAILED_LABEL not in labels:
+            q.add_label(self.repo, issue, global_label)
+        try:
+            q.close(self.repo, issue)
+        except Exception:
+            # The other worker may have closed it between our label read and
+            # our close.  Only report failure if the issue is still open.
+            try:
+                _, current_state = q.issue_state(self.repo, issue)
+            except Exception:
+                raise
+            if current_state.upper() != "CLOSED":
+                raise
         log(
             f"#{issue}: finished combined request "
             f"(done={','.join(done) or 'none'}, failed={','.join(failed) or 'none'})"
@@ -336,6 +402,15 @@ class Worker:
                 except Exception as exc:
                     log(f"#{issue}: cannot finalize combined request: {exc}")
 
+    def finish_published(self, req: dict) -> None:
+        """Finalize a successfully published request without ever marking it failed."""
+        try:
+            self.complete_part(req, True)
+        except Exception as exc:
+            # The table is already published; leave the issue open so the next
+            # poll sees the existing index entry and retries finalization.
+            raise RetryLater(f"finalization failed: {exc}") from exc
+
     def process_claimed(self, req: dict) -> None:
         issue = int(req["number"])
         requested = req["ending"]
@@ -351,40 +426,36 @@ class Worker:
             url = probe_url(
                 self.site, found["title"], req.get("start_title", ""), self.wiki
             )
-            q.comment(
-                self.repo,
-                issue,
-                f"This ending already has a table: {url}",
-            )
-            self.complete_part(req, True)
+            try:
+                q.comment(
+                    self.repo,
+                    issue,
+                    f"This ending already has a table: {url}",
+                )
+            except Exception as exc:
+                log(f"#{issue}: could not comment: {exc}")
+            self.finish_published(req)
             log(f"#{issue}: already indexed as {found['title']} (node {found['idx']})")
             return
 
         started = time.monotonic()
-        wtd, meta, bfs_seconds = self.compute(canonical, dump_date)
-        try:
-            entry, created = publish_mod.publish(
-                self.dataset,
-                str(wtd),
-                str(meta),
-                req.get("request_id") or f"issue-{issue}",
-                str(issue),
-                requested,
-                dump_date,
-                wiki=self.wiki,
-            )
-        finally:
-            for path in (wtd, meta):
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
+        with self.computed(canonical, dump_date) as (wtd, meta, bfs_seconds):
             try:
-                wtd.parent.rmdir()
-            except OSError:
-                pass
-
-        elapsed = time.monotonic() - started
+                entry, created = publish_mod.publish(
+                    self.dataset,
+                    str(wtd),
+                    str(meta),
+                    req.get("request_id") or f"issue-{issue}",
+                    str(issue),
+                    requested,
+                    dump_date,
+                    wiki=self.wiki,
+                )
+            except Exception as exc:
+                if publish_mod.is_retryable(exc):
+                    raise RetryLater(f"publish failed: {exc}") from exc
+                raise
+            elapsed = time.monotonic() - started
         self.last_title = entry["title"]
         self.last_seconds = elapsed
         url = probe_url(
@@ -399,8 +470,11 @@ class Worker:
             lines.append(f"Requested as **{requested}**; the table uses the canonical article title.")
         if not created:
             lines.append("Another worker had already indexed this ending, so that entry was kept.")
-        q.comment(self.repo, issue, "\n\n".join(lines))
-        self.complete_part(req, True)
+        try:
+            q.comment(self.repo, issue, "\n\n".join(lines))
+        except Exception as exc:
+            log(f"#{issue}: published but could not comment: {exc}")
+        self.finish_published(req)
         log(f"#{issue}: published {entry['title']} (node {entry['idx']}) in {elapsed:.1f}s")
 
     def process_request(self, req: dict) -> str:
@@ -439,10 +513,18 @@ class Worker:
             if not rate.get("allow"):
                 reason = rate.get("reason")
                 if reason == "cooldown":
-                    wait = min(int(rate.get("wait_seconds") or 0), self.cooldown)
-                    log(f"#{issue}: cooldown, waiting {wait}s")
-                    if wait:
+                    wait = float(min(int(rate.get("wait_seconds") or 0), self.cooldown))
+                    remaining = self.remaining_budget()
+                    if remaining is not None:
+                        if remaining <= 0:
+                            raise RetryLater("time budget reached during cooldown")
+                        wait = min(wait, remaining)
+                    log(f"#{issue}: cooldown, waiting {wait:g}s")
+                    if wait > 0:
                         time.sleep(wait)
+                    remaining = self.remaining_budget()
+                    if remaining is not None and remaining <= 0:
+                        raise RetryLater("time budget reached during cooldown")
                 elif reason == "too_many_open":
                     q.comment(
                         self.repo,
@@ -528,8 +610,7 @@ class Worker:
             )
             return 0
         started = time.monotonic()
-        wtd, meta, bfs_seconds = self.compute(canonical, dump_date)
-        try:
+        with self.computed(canonical, dump_date) as (wtd, meta, bfs_seconds):
             if self.args.dry_run:
                 entry = oi.make_entry(
                     str(wtd), str(meta), request_id, "", ending, self.wiki
@@ -560,17 +641,7 @@ class Worker:
                 dump_date,
                 wiki=self.wiki,
             )
-        finally:
-            for path in (wtd, meta):
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
-            try:
-                wtd.parent.rmdir()
-            except OSError:
-                pass
-        elapsed = time.monotonic() - started
+            elapsed = time.monotonic() - started
         self.last_title = entry["title"]
         self.last_seconds = elapsed
         print(
@@ -589,13 +660,33 @@ class Worker:
         )
         return 0
 
+    def remaining_budget(self) -> float | None:
+        if self.deadline is None:
+            return None
+        return self.deadline - time.monotonic()
+
+    def sleep_within_budget(self, seconds: float) -> bool:
+        """Sleep up to the remaining budget; return False if it is exhausted."""
+        remaining = self.remaining_budget()
+        if remaining is not None:
+            if remaining <= 0:
+                return False
+            seconds = min(seconds, remaining)
+        if seconds > 0:
+            time.sleep(seconds)
+        return self.remaining_budget() is None or self.remaining_budget() > 0
+
     def run(self) -> int:
         q.ensure_labels(self.repo)
         self.heartbeat(force=True)
         started = time.monotonic()
+        self.deadline = (
+            started + self.args.max_seconds if self.args.max_seconds else None
+        )
         try:
             while True:
-                if self.args.max_seconds and time.monotonic() - started >= self.args.max_seconds:
+                remaining = self.remaining_budget()
+                if remaining is not None and remaining <= 0:
                     log("time budget reached")
                     break
                 self.heartbeat()
@@ -609,14 +700,22 @@ class Worker:
                     log(f"cannot list requests: {exc}")
                     if not self.args.loop:
                         return 1
-                    time.sleep(self.poll)
+                    if not self.sleep_within_budget(self.poll):
+                        log("time budget reached")
+                        break
                     continue
                 self.queue_len = len(requests)
                 eligible = [r for r in requests if not self.is_skippable(r)]
                 if not eligible:
                     if self.args.loop:
-                        time.sleep(self.poll)
+                        if not self.sleep_within_budget(self.poll):
+                            log("time budget reached")
+                            break
                         continue
+                    break
+                remaining = self.remaining_budget()
+                if remaining is not None and remaining <= 0:
+                    log("time budget reached")
                     break
                 try:
                     status = self.process_request(eligible[0])
@@ -627,10 +726,14 @@ class Worker:
                     if not self.args.loop:
                         # In Actions, give a transient GitHub/HF error a
                         # chance to clear before the next request.
-                        time.sleep(min(30, max(self.poll, 5)))
+                        delay = min(30, max(self.poll, 5))
                     else:
-                        time.sleep(self.poll)
+                        delay = self.poll
+                    if not self.sleep_within_budget(delay):
+                        log("time budget reached")
+                        break
         finally:
+            self.deadline = None
             self.heartbeat(state="offline", force=True)
         return 0
 

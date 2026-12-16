@@ -127,6 +127,7 @@ function makeWikiCtx(id) {
     unreachable: null,
     diffs: new Map(),
     compare: null,
+    comparePending: null,
     compareMap: new Map(),
     compareScan: new Map(),
     siteBase,
@@ -148,6 +149,7 @@ const state = {
   tableSeq: 0,
   current: null,
   probeSeq: 0,
+  compareSeq: 0,
   probeScope: ['en', 'pl', 'both'].includes(qsp.get('scope')) ? qsp.get('scope') : 'both',
   inputWikiHint: '',
   sharedPool: null,
@@ -156,7 +158,7 @@ const state = {
   lastProbeKey: '',
   routes: { view: 'probe', params: new URLSearchParams() },
   endingsView: { q: '', sort: 'title', page: 0 },
-  layers: { end: null, layer: 1, page: 0, ids: null, titles: new Map(), filter: '' },
+  layers: { end: null, layer: 1, page: 0, ids: null, titles: new Map(), filter: '', seq: 0 },
   random: { current: null, seq: 0 },
 };
 
@@ -404,10 +406,10 @@ async function loadOndemand(ctx = state.ctx, force = false) {
       const index = await fetchJSON(`${ctx.ondemandBase}/index.json?t=${Date.now()}`);
       const list = Array.isArray(index.endings) ? index.endings : [];
       const snap = Number(String(ctx.manifest?.snapshot || '').replace(/\D/g, ''));
-      ctx.ondemandRows = [];
-      ctx.ondemandMap.clear();
-      ctx.ondemandLower.clear();
-      ctx.ondemandIdx.clear();
+      const rows = [];
+      const map = new Map();
+      const lower = new Map();
+      const idxs = new Set();
       for (const e of list) {
         if (!e || !e.title || e.idx === undefined) continue;
         if (snap && e.dump_date && Number(e.dump_date) !== snap) continue;
@@ -424,25 +426,25 @@ async function loadOndemand(ctx = state.ctx, force = false) {
           od: true,
         };
         const aliases = [e.requested_title, ...(Array.isArray(e.aliases) ? e.aliases : [])].filter(Boolean);
-        ctx.ondemandRows.push(row);
-        ctx.ondemandIdx.add(row.i);
-        ctx.ondemandMap.set(norm(row.t), row);
-        ctx.ondemandLower.set(row.t.toLowerCase(), row);
+        rows.push(row);
+        idxs.add(row.i);
+        map.set(norm(row.t), row);
+        lower.set(row.t.toLowerCase(), row);
         for (const alias of aliases) {
-          ctx.ondemandMap.set(norm(alias), row);
-          ctx.ondemandLower.set(String(alias).toLowerCase(), row);
+          map.set(norm(alias), row);
+          lower.set(String(alias).toLowerCase(), row);
         }
       }
-      ctx.ondemandRows.sort((a, b) => ctx.collator.compare(a.t, b.t));
-    } catch (e) {
-      // No on-demand tables yet, or the host is offline.  The precomputed set
-      // still works, so this is not fatal.
-      ctx.ondemandRows = [];
-      ctx.ondemandMap.clear();
-      ctx.ondemandLower.clear();
-      ctx.ondemandIdx.clear();
-    } finally {
+      rows.sort((a, b) => ctx.collator.compare(a.t, b.t));
+      ctx.ondemandRows = rows;
+      ctx.ondemandMap = map;
+      ctx.ondemandLower = lower;
+      ctx.ondemandIdx = idxs;
       ctx.ondemandLoaded = true;
+    } catch (e) {
+      // No on-demand tables yet, or the host is offline.  Keep any previously
+      // loaded rows and do not mark the index loaded so a later call retries.
+      ctx.ondemandLoaded = false;
     }
   })();
   try {
@@ -845,19 +847,24 @@ async function loadDiff(idx, ctx = state.ctx) {
 async function getCompareData(ctx = state.ctx) {
   if (ctx.compare) return ctx.compare.missing ? null : ctx.compare;
   if (!ctx.manifest?.compare || !ctx.manifest.compare_file) {
-    ctx.compare = { missing: true };
     return null;
   }
-  try {
-    const raw = await fetchBytes(`${ctx.dataBase}/${ctx.manifest.compare_file}`);
-    const data = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
-    ctx.compare = data;
-    ctx.compareMap = new Map((data.rows || []).map((r) => [r.i, r]));
-    return data;
-  } catch (e) {
-    ctx.compare = { missing: true };
-    return null;
-  }
+  if (ctx.comparePending) return ctx.comparePending;
+  ctx.comparePending = (async () => {
+    try {
+      const raw = await fetchBytes(`${ctx.dataBase}/${ctx.manifest.compare_file}`);
+      const data = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
+      ctx.compare = data;
+      ctx.compareMap = new Map((data.rows || []).map((r) => [r.i, r]));
+      return data;
+    } catch (e) {
+      // Do not cache a transient failure as missing; a later call retries.
+      return null;
+    } finally {
+      ctx.comparePending = null;
+    }
+  })();
+  return ctx.comparePending;
 }
 
 function compareDecode(byte, newDist) {
@@ -1099,8 +1106,12 @@ function navigate(view, params = {}, replace = false) {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, v);
   const hash = '#/' + view + (q.toString() ? '?' + q.toString() : '');
-  if (replace) history.replaceState(null, '', hash);
-  else location.hash = hash;
+  if (replace) {
+    history.replaceState(null, '', hash);
+    state.routes = { view, params: q };
+  } else {
+    location.hash = hash;
+  }
 }
 
 function parseHash() {
@@ -1112,7 +1123,6 @@ function parseHash() {
 
 function setInput(input, value) {
   input.value = value;
-  input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 /* ------------------------------------------------------------------ autocomplete */
@@ -1123,6 +1133,7 @@ function makeCombo({ input, menu, hint, getItems, onSelect, empty = 'No matches.
   let timer = null;
 
   const close = () => {
+    ++seq;
     clearTimeout(timer);
     menu.classList.remove('open');
     input.setAttribute('aria-expanded', 'false');
@@ -1173,6 +1184,7 @@ function makeCombo({ input, menu, hint, getItems, onSelect, empty = 'No matches.
   };
   input.addEventListener('input', () => {
     state.inputWikiHint = '';
+    ++seq;
     clearTimeout(timer);
     timer = setTimeout(run, 150);
   });
@@ -1621,6 +1633,7 @@ function bindOndemandRequestButtons(entries, { pair = null, startTitle = '', pai
 }
 
 function showOndemandRequest(rawTitle, { startTitle = '', reroll = null, pending = null, pair = null, pairWiki = '' } = {}) {
+  const seq = state.probeSeq;
   el.submit.disabled = false;
   const title = norm(rawTitle);
   if (!title) {
@@ -1691,6 +1704,7 @@ function showOndemandRequest(rawTitle, { startTitle = '', reroll = null, pending
   $('#od-check')?.addEventListener('click', async () => {
     showLoading('Checking the on-demand indexes…');
     await Promise.all(usable.map((e) => loadOndemand(e.ctx, true)));
+    if (state.routes.view !== 'probe' || seq !== state.probeSeq) return;
     const primaryWiki = displayWikiForScope(state.probeScope, pairWiki || usable[0].ctx.id);
     await runProbe({
       start: pair ? pair[primaryWiki].start : startTitle || el.start.value.trim(),
@@ -1768,6 +1782,7 @@ function showOndemandWaiting(
   };
   let timer = 0;
   const finish = async (hits) => {
+    if (state.routes.view !== 'probe' || seq !== state.probeSeq) return;
     clearInterval(timer);
     const displayWiki = displayWikiForScope(
       state.probeScope,
@@ -1820,7 +1835,14 @@ function showOndemandWaiting(
     } catch {
       return;
     }
-    if (pollId !== state.ondemandPoll || seq !== state.probeSeq) { clearInterval(timer); return; }
+    if (
+      pollId !== state.ondemandPoll ||
+      seq !== state.probeSeq ||
+      state.routes.view !== 'probe'
+    ) {
+      clearInterval(timer);
+      return;
+    }
     if (hits.every((hit) => hit.row)) await finish(hits);
   }, 10000);
 
@@ -1830,6 +1852,13 @@ function showOndemandWaiting(
       hits = await readyHits();
     } catch {
       toast('Could not check the on-demand indexes.', 'error');
+      return;
+    }
+    if (
+      pollId !== state.ondemandPoll ||
+      seq !== state.probeSeq ||
+      state.routes.view !== 'probe'
+    ) {
       return;
     }
     if (hits.every((hit) => hit.row)) {
@@ -1885,6 +1914,13 @@ function wikiViewHref(view, params, ctx = state.ctx) {
   const u = new URL(location.href);
   if (ctx.id === 'en') u.searchParams.delete('wiki');
   else u.searchParams.set('wiki', ctx.id);
+  // Per-wiki data overrides belong to the current page's wiki; do not carry
+  // them onto a link that opens the other wiki.
+  if (ctx.id !== WIKI_ID) {
+    u.searchParams.delete('data');
+    u.searchParams.delete('endings');
+    u.searchParams.delete('diffs');
+  }
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params || {})) {
     if (v !== undefined && v !== null && v !== '') q.set(k, v);
@@ -2086,13 +2122,16 @@ function bindResult(root, res) {
         await showResultComparison(root, res);
       } else if (action === 'random-start') {
         const min = Math.max(2, d === UNREACHABLE ? 3 : d);
+        const mySeq = state.probeSeq;
         try {
           showLoading(`Picking a random ${ctx.def.label} start…`);
           const s = await randomStartFor(end.i, min, ctx);
+          if (state.routes.view !== 'probe' || mySeq !== state.probeSeq) return;
           setInput(el.start, s.title);
           state.inputWikiHint = ctx.id;
           await runProbe({ start: s.title, end: end.t, seed: Math.floor(Math.random() * 1e9) });
         } catch (e) {
+          if (state.routes.view !== 'probe' || mySeq !== state.probeSeq) return;
           showError('Could not pick a random start', e.message || String(e));
         }
       }
@@ -2115,7 +2154,11 @@ async function resolveProbeEnding(ctx, raw) {
   // snapshot first and only ask the live API for titles missing from it.
   try {
     const local = await localTitleLookup(title, ctx);
-    if (local) return { status: 'pending', ctx, title: local.title, pageid: local.pageid };
+    if (local) {
+      const ending = findEnding(local.title, ctx) || findEnding(norm(local.title), ctx);
+      if (ending) return { status: 'ready', ctx, title: ending.t, row: ending };
+      return { status: 'pending', ctx, title: local.title, pageid: local.pageid };
+    }
   } catch {
     // Missing shard or offline: the API check below can still answer.
   }
@@ -2123,7 +2166,10 @@ async function resolveProbeEnding(ctx, raw) {
     const j = await fetchJSON(wikiApi({ action: 'query', titles: title, redirects: '1', formatversion: '2' }, ctx));
     const page = j.query?.pages?.[0];
     if (page && !page.missing && page.title) {
-      return { status: 'pending', ctx, title: norm(page.title), pageid: page.pageid };
+      const canonical = norm(page.title);
+      const ending = findEnding(canonical, ctx);
+      if (ending) return { status: 'ready', ctx, title: ending.t, row: ending };
+      return { status: 'pending', ctx, title: canonical, pageid: page.pageid };
     }
     return { status: 'missing', ctx, title };
   } catch (e) {
@@ -2370,6 +2416,7 @@ async function runProbe({
   pairWiki = '',
 }) {
   const seq = ++state.probeSeq;
+  const stale = () => seq !== state.probeSeq || state.routes.view !== 'probe';
   scope = normalizeScope(scope);
   setProbeScope(scope);
   const hasPair = !!(startByWiki || endByWiki);
@@ -2401,7 +2448,7 @@ async function runProbe({
       } catch {
         // Fall back to the exact titles if the interlanguage lookup fails.
       }
-      if (seq !== state.probeSeq) return;
+      if (stale()) return;
     }
     state.probePair = pair;
     const displayWiki = displayWikiForScope(scope, pair ? resolvedPairWiki || preferredHint : '');
@@ -2426,8 +2473,17 @@ async function runProbe({
       }
       return params;
     };
+    const probeKey = (wiki) => {
+      const pairStart = pair ? pair[wiki].start : start;
+      const pairEnd = pair ? pair[wiki].end : end;
+      const other = wiki === 'en' ? 'pl' : 'en';
+      const otherStart = pair && pair[other].start !== pairStart ? pair[other].start : '';
+      const otherEnd = pair && pair[other].end !== pairEnd ? pair[other].end : '';
+      const seedKey = seed === 0 ? 0 : seed || 1;
+      return `${pairStart}|${pairEnd}|${otherStart}|${otherEnd}|${seedKey}|${scope}`;
+    };
     const results = await Promise.all(ctxs.map((ctx) => probeOneWiki(ctx, startFor(ctx), endFor(ctx), seed, seq)));
-    if (seq !== state.probeSeq) return;
+    if (stale()) return;
     const orderStart = pair ? pair[displayWiki].start : start;
     const orderEnd = pair ? pair[displayWiki].end : end;
     const ok = orderProbeResults(results.filter((r) => r.status === 'ok'), orderStart, orderEnd);
@@ -2439,6 +2495,7 @@ async function runProbe({
       const statuses = results.filter((r) => r.status !== 'ok');
       if (statuses.length) appendProbeStatuses(statuses, pair, orderStart, displayWiki);
       updateProbeHints(ok);
+      state.lastProbeKey = probeKey(displayWiki);
       if (updateHash) navigate('probe', hashParams(displayWiki), true);
       window.scrollTo({ top: Math.max(0, el.result.getBoundingClientRect().top + window.scrollY - 90), behavior: 'smooth' });
       return;
@@ -2540,6 +2597,7 @@ async function randomPair(mode) {
     const ctxs = probeContexts(scope);
     await Promise.all(ctxs.map((ctx) => loadWiki(ctx)));
     const pool = await getSharedPool();
+    if (state.routes.view !== 'probe') return;
     if (!pool.length) throw new Error('The semantic EN<->PL pair pool is empty.');
     const pair = pickSharedPair(pool, ctxs, { uncomputed });
     const displayWiki = scope === 'both' ? WIKI_ID : scope;
@@ -2611,12 +2669,14 @@ async function generateRandomArticle() {
   el.randomStage.innerHTML = `<div class="random-loading"><div class="spinner"></div><p>Picking a random analyzed article…</p></div>`;
   try {
     const article = await pickRandomAnalyzed();
-    if (seq !== state.random.seq) return;
+    if (seq !== state.random.seq || state.routes.view !== 'random') return;
     state.random.current = article;
     paintRandomArticle(article);
     navigate('random', { article: article.title }, true);
   } catch (e) {
-    if (seq === state.random.seq) el.randomStage.innerHTML = randomErrorHtml(e.message || String(e));
+    if (seq === state.random.seq && state.routes.view === 'random') {
+      el.randomStage.innerHTML = randomErrorHtml(e.message || String(e));
+    }
   }
 }
 
@@ -2626,6 +2686,7 @@ function paintRandomArticle(article) {
 }
 
 async function renderRandomView(articleParam = null) {
+  const seq = ++state.random.seq;
   renderRandomStats();
   if (articleParam) {
     if (state.random.current && state.random.current.title === articleParam) {
@@ -2635,10 +2696,20 @@ async function renderRandomView(articleParam = null) {
     try {
       const un = await getUnreachable();
       const row = await localTitleLookup(articleParam);
+      if (
+        seq !== state.random.seq ||
+        state.routes.view !== 'random' ||
+        articleParam !== state.routes.params.get('article')
+      ) return;
       if (!row) throw new Error(`“${articleParam}” is not in the ${state.manifest?.snapshot || 'current'} snapshot.`);
       if (un.set.has(row.idx)) throw new Error(`“${row.title}” has no path to the precomputed endings.`);
       paintRandomArticle({ idx: row.idx, title: row.title });
     } catch (e) {
+      if (
+        seq !== state.random.seq ||
+        state.routes.view !== 'random' ||
+        articleParam !== state.routes.params.get('article')
+      ) return;
       el.randomStage.innerHTML = randomErrorHtml(e.message || String(e));
     }
     return;
@@ -2666,7 +2737,9 @@ async function randomAction(action) {
     setTimeout(() => el.end.focus(), 120);
     toast('Pick an ending for this article');
   } else if (action === 'challenge') {
-    const end = state.endings[Math.floor(Math.random() * state.endings.length)];
+    const pool = randomEndingPool();
+    const end = pool[Math.floor(Math.random() * pool.length)];
+    if (!end) return;
     setInput(el.start, a.title);
     setInput(el.end, end.t);
     navigate('probe', { start: a.title, end: end.t, seed: Math.floor(Math.random() * 1e9) });
@@ -2856,9 +2929,14 @@ async function renderCompareJumps(row) {
   const slot = $('#compare-jumps');
   if (!slot) return;
   const status = $('#compare-jump-status');
+  const seq = state.compareSeq;
   try {
     const scan = await scanCompare(row);
-    if (state.routes.view !== 'compare' || state.routes.params.get('end') !== row.t) return;
+    if (
+      seq !== state.compareSeq ||
+      state.routes.view !== 'compare' ||
+      state.routes.params.get('end') !== row.t
+    ) return;
     const blocks = [
       scan.faster.length ? `<div class="jump-group"><div class="section-label"><h4>Got closer</h4><span class="aside">${compact(row.f)} article${row.f === 1 ? '' : 's'}</span></div>${jumpRowsHtml(scan.faster, row, 'good')}</div>` : '',
       scan.slower.length ? `<div class="jump-group"><div class="section-label"><h4>Got farther</h4><span class="aside">${compact(row.s)} article${row.s === 1 ? '' : 's'}</span></div>${jumpRowsHtml(scan.slower, row, 'bad')}</div>` : '',
@@ -2877,13 +2955,16 @@ async function renderCompareJumps(row) {
       });
     });
   } catch (e) {
+    if (seq !== state.compareSeq || state.routes.view !== 'compare') return;
     if (status) status.textContent = 'unavailable';
     if (slot) slot.innerHTML = `<div class="links-empty">Could not load the comparison table: ${esc(e.message || String(e))}</div>`;
   }
 }
 
 async function renderCompareView(endParam = null) {
+  const seq = ++state.compareSeq;
   const data = await getCompareData();
+  if (seq !== state.compareSeq || state.routes.view !== 'compare') return;
   renderCompareHead(data);
   el.compareForm.hidden = !data;
   if (!data) {
@@ -3016,21 +3097,25 @@ async function probeEndingByIndex(idx) {
   const e = state.endings.find((r) => r.i === idx);
   if (!e) return;
   setView('probe');
-  navigate('probe', { end: e.t });
+  navigate('probe', { end: e.t }, true);
   setInput(el.end, e.t);
   el.start.value = '';
+  const seq = state.probeSeq;
   try {
     showLoading(`Choosing a random start for ${e.t}…`);
     const s = await randomStartFor(e.i, 3);
+    if (state.routes.view !== 'probe' || seq !== state.probeSeq) return;
     setInput(el.start, s.title);
     await runProbe({ start: s.title, end: e.t, seed: Math.floor(Math.random() * 1e9) });
   } catch (err) {
+    if (state.routes.view !== 'probe' || seq !== state.probeSeq) return;
     showError('Could not probe that ending', err.message || String(err));
   }
 }
 
 /* ------------------------------------------------------------------ layers view */
 async function renderLayersView(endTitle, layer, page = 0) {
+  const seq = ++state.layers.seq;
   const e = findEnding(endTitle);
   if (!e) {
     el.layersContent.innerHTML = `<div class="error-card"><svg><use href="#i-warning"/></svg><div><h3>Unknown ending</h3><p>Pick one of the precomputed endings.</p></div></div>`;
@@ -3043,15 +3128,18 @@ async function renderLayersView(endTitle, layer, page = 0) {
   el.layersContent.innerHTML = `<div class="loading-card"><div class="spinner"></div><p>Loading layer ${layer} of ${esc(e.t)}…</p></div>`;
   try {
     const tb = await loadTablebase(e.i);
+    if (seq !== state.layers.seq || state.routes.view !== 'layers') return;
     if (layer !== 255 && (!Number.isInteger(layer) || layer < 0 || layer > tb.max)) layer = tb.max;
     state.layers.layer = layer;
     const ids = await getLayerIds(e.i, layer);
+    if (seq !== state.layers.seq || state.routes.view !== 'layers') return;
     const totalPages = Math.max(1, Math.ceil(ids.length / PAGE_SIZE));
     if (page >= totalPages) page = totalPages - 1;
     state.layers.page = page;
     state.layers.ids = ids;
     const slice = Array.from(ids.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE));
     const titles = await getTitles(slice);
+    if (seq !== state.layers.seq || state.routes.view !== 'layers') return;
     state.layers.titles = new Map(slice.map((id, i) => [id, titles[i]]));
     const pills = [];
     for (let d = 0; d <= tb.max; d++) pills.push(`<button class="layer-pill ${d === layer ? 'active' : ''}" type="button" data-layer="${d}">${d}</button>`);
@@ -3131,6 +3219,7 @@ async function renderLayersView(endTitle, layer, page = 0) {
     });
     if (state.layers.filter) filter?.dispatchEvent(new Event('input'));
   } catch (err) {
+    if (seq !== state.layers.seq || state.routes.view !== 'layers') return;
     el.layersContent.innerHTML = `<div class="error-card"><svg><use href="#i-warning"/></svg><div><h3>Could not load layer</h3><p>${esc(err.message || String(err))}</p></div></div>`;
   }
 }
@@ -3210,7 +3299,7 @@ function renderStaticStats() {
 
 /* ------------------------------------------------------------------ languages */
 async function fetchManifestFor(id) {
-  const base = dataOverride && id === WIKI_ID ? SITE_BASE : wikiBase(id);
+  const base = trimSlash(dataOverride && id === WIKI_ID ? dataOverride : wikiBase(id));
   return fetchJSON(`${base}/manifest.json?t=${Date.now()}`);
 }
 
@@ -3221,7 +3310,22 @@ function conceptUrl(plManifest) {
 }
 
 async function loadLanguages() {
-  if (state.languages) return state.languages;
+  if (state.languages) {
+    if (!state.languages.concepts && !state.languages.conceptsLoading) {
+      state.languages.conceptsLoading = (async () => {
+        try {
+          const raw = await fetchBytes(conceptUrl(state.languages.pl));
+          state.languages.concepts = JSON.parse(new TextDecoder().decode(await gunzip(raw)));
+        } catch {
+          // Leave null; a later visit retries the optional concepts file.
+        } finally {
+          state.languages.conceptsLoading = null;
+        }
+      })();
+    }
+    if (state.languages.conceptsLoading) await state.languages.conceptsLoading;
+    return state.languages;
+  }
   const [en, pl] = await Promise.all([fetchManifestFor('en'), fetchManifestFor('pl')]);
   let concepts = null;
   try {
@@ -3230,7 +3334,7 @@ async function loadLanguages() {
   } catch {
     concepts = null;
   }
-  state.languages = { en, pl, concepts, q: '', sort: 'en', page: 0 };
+  state.languages = { en, pl, concepts, conceptsLoading: null, q: '', sort: 'en', page: 0 };
   return state.languages;
 }
 
@@ -3290,6 +3394,7 @@ async function renderLanguages() {
   el.languagesHeadStats.innerHTML = statCards([['…', 'loading both wikis']]);
   try {
     const L = await loadLanguages();
+    if (state.routes.view !== 'languages') return;
     const { en, pl, concepts } = L;
     const rows = concepts?.rows || [];
     const delta = concepts?.delta_mean ?? (pl.mean_distance - en.mean_distance);
@@ -3365,6 +3470,10 @@ function renderExamples() {
 async function onRoute() {
   const { view, params } = parseHash();
   state.routes = { view, params };
+  // A route change cancels any in-flight probe so its result cannot rewrite
+  // the URL or the result card of the newly visible view.
+  state.probeSeq++;
+  el.submit.disabled = false;
   if (state.lastView && state.lastView !== view) window.scrollTo({ top: 0, behavior: 'auto' });
   state.lastView = view;
   setView(view);
@@ -3388,9 +3497,8 @@ async function onRoute() {
     if (s) setInput(el.start, s);
     if (s && e) {
       const key = `${s}|${e}|${otherStart || ''}|${otherEnd || ''}|${params.get('seed') || 1}|${scope}`;
+      state.inputWikiHint = pairWiki;
       if (state.lastProbeKey !== key) {
-        state.lastProbeKey = key;
-        state.inputWikiHint = pairWiki;
         await runProbe({
           start: s,
           end: e,
@@ -3401,6 +3509,17 @@ async function onRoute() {
           endByWiki: hasPair ? endByWiki : null,
           pairWiki,
         });
+      }
+    } else {
+      state.lastProbeKey = '';
+      if (!el.result.querySelector('#empty-result')) {
+        el.result.innerHTML = `<div class="empty-result" id="empty-result">
+          <div class="empty-graphic"><svg><use href="#i-grid"/></svg></div>
+          <div>
+            <h2>Pick a start and an ending.</h2>
+            <p>Enter both titles above to probe a path.</p>
+          </div>
+        </div>`;
       }
     }
   } else if (view === 'endings') {
@@ -3588,6 +3707,9 @@ function switchWiki(id) {
   const u = new URL(location.href);
   if (id === 'en') u.searchParams.delete('wiki');
   else u.searchParams.set('wiki', id);
+  u.searchParams.delete('data');
+  u.searchParams.delete('endings');
+  u.searchParams.delete('diffs');
   u.hash = location.hash || '#/probe';
   location.href = u.toString();
 }

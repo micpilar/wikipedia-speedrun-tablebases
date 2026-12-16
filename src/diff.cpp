@@ -90,7 +90,7 @@ void write_json_atomic(const std::string& path, const std::string& body) {
         std::remove(tmp.c_str());
         die("write failed: " + tmp);
     }
-    std::fclose(f);
+    close_checked(f, tmp);
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {
         std::remove(tmp.c_str());
         die("rename failed: " + path + ": " + std::strerror(errno));
@@ -115,6 +115,8 @@ void write_diff(const std::string& out_dir, const std::string& new_graph,
     check(load_wtd(new_ref.path, new_n, new_ref.idx, nh, new_dist),
           "cannot load new table " + new_ref.path);
 
+    const uint32_t old_idx = old_ref ? old_ref->idx : NONE;
+
     if (!force) {
         std::FILE* f = std::fopen(path.c_str(), "rb");
         if (f) {
@@ -124,6 +126,8 @@ void write_diff(const std::string& out_dir, const std::string& new_graph,
             struct stat st;
             if (ok && std::memcmp(h.magic, "WTDX", 4) == 0 && h.version == 1 &&
                 h.article_count == new_n && h.target_idx == new_ref.idx &&
+                h.old_target_idx == old_idx && h.target_page_id == new_ref.page_id &&
+                h.uncompressed_size == new_n &&
                 ::stat(path.c_str(), &st) == 0 &&
                 (uint64_t)st.st_size == sizeof(WdxHeader) + h.compressed_size) {
                 return;
@@ -131,7 +135,6 @@ void write_diff(const std::string& out_dir, const std::string& new_graph,
         }
     }
 
-    const uint32_t old_idx = old_ref ? old_ref->idx : NONE;
     std::vector<uint8_t> old_dist;
     uint8_t old_max = 0;
     uint64_t old_reachable = 0;
@@ -160,7 +163,7 @@ void write_diff(const std::string& out_dir, const std::string& new_graph,
         }
         ++common;
         const uint8_t nd = new_dist[j];
-        const uint8_t od = old_dist[i];
+        const uint8_t od = old_ref ? old_dist[i] : UNREACHABLE;
         if (od == UNREACHABLE && nd == UNREACHABLE) {
             diff[j] = DX_UNCHANGED;
             ++unchanged;
@@ -223,7 +226,7 @@ void write_diff(const std::string& out_dir, const std::string& new_graph,
         std::remove(tmp.c_str());
         die("write failed: " + tmp);
     }
-    std::fclose(f);
+    close_checked(f, path);
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {
         std::remove(tmp.c_str());
         die("rename failed: " + path + ": " + std::strerror(errno));
@@ -286,8 +289,8 @@ int cmd_diff(int argc, char** argv) {
         else if (a == "--old-endings" && i + 1 < argc) old_endings = argv[++i];
         else if (a == "--new-endings" && i + 1 < argc) new_endings = argv[++i];
         else if (a == "--out" && i + 1 < argc) out_dir = argv[++i];
-        else if (a == "--threads" && i + 1 < argc) threads = std::atoi(argv[++i]);
-        else if (a == "--limit" && i + 1 < argc) limit = (size_t)std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--threads" && i + 1 < argc) threads = parse_int_arg("--threads", argv[++i]);
+        else if (a == "--limit" && i + 1 < argc) limit = (size_t)parse_u64_arg("--limit", argv[++i]);
         else if (a == "--force") force = true;
         else die("unknown diff option: " + a);
     }
@@ -307,7 +310,7 @@ int cmd_diff(int argc, char** argv) {
 
     std::vector<TableRef> new_tables = scan_wtd(new_endings);
     check(!new_tables.empty(), "no .wtd tables in " + new_endings);
-    if (limit && new_tables.size() > limit) new_tables.resize(limit);
+    if (limit && limit < new_tables.size()) new_tables.resize(limit);
 
     std::fprintf(stderr, "diff: old=%u nodes / %zu endings, new=%u nodes / %zu endings\n",
                  old_n, old_by_pid.size(), new_n, new_tables.size());

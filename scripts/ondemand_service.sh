@@ -53,13 +53,13 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-WorkingDirectory=$ROOT
-ExecStart=$PYTHON $ROOT/scripts/ondemand_worker.py --loop --wiki $wiki --graph $ROOT/$graph --repo $REPO
+WorkingDirectory="$ROOT"
+ExecStart="$PYTHON" "$ROOT/scripts/ondemand_worker.py" --loop --wiki "$wiki" --graph "$ROOT/$graph" --repo "$REPO"
 Restart=always
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
-Environment=HOME=$HOME
+Environment="PATH=/usr/local/bin:/usr/bin:/bin"
+Environment="HOME=$HOME"
 
 [Install]
 WantedBy=default.target
@@ -121,44 +121,42 @@ PY
 }
 
 show_queue() {
-  "$PYTHON" - "$REPO" <<'PY'
-import json
-import re
+  "$PYTHON" - "$ROOT/scripts" "$REPO" <<'PY'
 import subprocess
 import sys
 from datetime import datetime, timezone
 
-repo = sys.argv[1]
-proc = subprocess.run(
-    ["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "100",
-     "--json", "number,title,author,createdAt,labels,body"],
-    capture_output=True,
-    text=True,
-)
-if proc.returncode != 0:
-    print(proc.stderr.strip(), file=sys.stderr)
-    raise SystemExit(proc.returncode)
-items = json.loads(proc.stdout)
-rows = []
-for item in items:
-    title = item.get("title", "")
-    match = re.match(r"\[ending(?:\s+(?:en|pl))?\]", title, re.I)
-    if not match:
-        continue
-    body = item.get("body") or ""
-    explicit = re.search(r"^\s*Wiki:\s*(en|pl)\b", body, re.I | re.M)
-    title_wiki = re.match(r"\[ending\s+(en|pl)\]", title, re.I)
-    wiki = (explicit.group(1) if explicit else title_wiki.group(1) if title_wiki else "en").lower()
-    created = datetime.fromisoformat(item["createdAt"].replace("Z", "+00:00"))
-    age = int((datetime.now(timezone.utc) - created).total_seconds())
-    labels = ",".join(x.get("name", "") for x in item.get("labels") or [])
-    rows.append((wiki, item["number"], age, (item.get("author") or {}).get("login", ""), title[match.end():].strip(), labels))
+sys.path.insert(0, sys.argv[1])
+import ondemand_queue as q
+
+repo = sys.argv[2]
+try:
+    rows = q.list_open_requests(repo)
+except subprocess.CalledProcessError as exc:
+    print((exc.stderr or str(exc)).strip(), file=sys.stderr)
+    raise SystemExit(exc.returncode or 1)
+except Exception as exc:
+    print(str(exc), file=sys.stderr)
+    raise SystemExit(1)
 if not rows:
     print("queue: empty")
 else:
-    print(f"queue: {len(rows)} open request(s)")
-    for wiki, number, age, author, title, labels in rows:
-        print(f"  {wiki.upper():<2} #{number:<4} {age:>6}s  {author:<20} {title}  {labels}")
+    issues = {int(row["number"]) for row in rows}
+    if len(issues) == len(rows):
+        print(f"queue: {len(issues)} open request(s)")
+    else:
+        print(f"queue: {len(issues)} open issue(s), {len(rows)} wiki request(s)")
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        created = q.parse_time(row["createdAt"])
+        age = max(0, int((now - created).total_seconds()))
+        labels = ",".join(sorted(row.get("label_names") or ()))
+        combined = f" [combined {len(row.get('parts') or [])} parts]" if row.get("multi") else ""
+        author = row.get("author_login", "")
+        print(
+            f"  {row['wiki'].upper():<2} #{int(row['number']):<4} "
+            f"{age:>6}s  {author:<20} {row['ending']}{combined}  {labels}"
+        )
 PY
 }
 

@@ -39,6 +39,13 @@ def clean_title(raw: str) -> str:
     return re.sub(r"\s+", " ", str(raw).replace("_", " ")).strip()
 
 
+def valid_title(title: str) -> bool:
+    """Check the documented limits on article titles."""
+    if not title or len(title) > MAX_TITLE:
+        return False
+    return not any(ord(c) < 32 or ord(c) == 127 for c in title)
+
+
 def issue_ending(title: str) -> str:
     """Return the requested title, accepting ``[ending]`` and ``[ending pl]``."""
     match = re.match(r"\[ending(?:\s+(?:en|pl))?\]", str(title), re.I)
@@ -143,13 +150,19 @@ def parse_request_entries(
     fallback_ending = issue_ending(title)
     legacy_start = parse_start_title(body)
     legacy_id = parse_request_id(body, issue_number)
+    blocks = parse_wiki_blocks(body)
     entries: list[dict] = []
     seen: set[str] = set()
-    for block in parse_wiki_blocks(body):
+    for block in blocks:
         wiki = block.get("wiki", "")
         if wiki not in WIKIS or wiki in seen:
             continue
-        ending = clean_title(block.get("ending") or fallback_ending)
+        # The issue title is only an ending fallback for legacy single-wiki
+        # requests.  In a combined request it is the combined title, not a
+        # valid article, so a block without Ending: must not inherit it.
+        ending = clean_title(
+            block.get("ending") or (fallback_ending if len(blocks) == 1 else "")
+        )
         if not ending:
             continue
         seen.add(wiki)
@@ -204,7 +217,7 @@ def gh_json(args: list[str]) -> object:
     return json.loads(proc.stdout)
 
 
-def list_open_requests(repo: str, limit: int = 100) -> list[dict]:
+def list_open_requests(repo: str, limit: int = 1000) -> list[dict]:
     data = gh_json(
         [
             "issue",
@@ -247,7 +260,7 @@ def list_open_requests(repo: str, limit: int = 100) -> list[dict]:
     return out
 
 
-def author_requests(repo: str, login: str, limit: int = 50) -> list[dict]:
+def author_requests(repo: str, login: str, limit: int = 1000) -> list[dict]:
     data = gh_json(
         [
             "issue",

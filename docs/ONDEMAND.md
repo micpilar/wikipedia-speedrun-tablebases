@@ -210,7 +210,8 @@ killed, that heartbeat simply goes stale.
 `scripts/ondemand_publish.py` is shared by both paths:
 
 1. build an index entry from the generated `.json`, including its wiki;
-2. upload the `.wtd` and `.json` in one commit (unique filenames);
+2. upload the `.wtd` and `.json` in one commit (named by node id, so
+   republishing the same ending/snapshot is idempotent);
 3. re-read that wiki's index, merge the entry, and commit with the current
    dataset head as `parent_commit`;
 4. retry on a head conflict.

@@ -27,33 +27,34 @@ std::string utc_now() {
 uint32_t resolve_title(const std::string& raw, const AllTitles& at, const Titles& titles) {
     std::string s = trim(raw);
     if (s.empty()) return NONE;
+    auto valid = [&](uint32_t idx) { return idx != NONE && idx < titles.n; };
     uint32_t idx = at.find(s);
-    if (idx != NONE) return idx;
+    if (valid(idx)) return idx;
     std::string n = s;
     normalize_title(n);
     idx = at.find(n);
-    if (idx != NONE) return idx;
+    if (valid(idx)) return idx;
     idx = titles.find(s);
-    if (idx != NONE) return idx;
+    if (valid(idx)) return idx;
     idx = titles.find(n);
-    return idx;
+    return valid(idx) ? idx : NONE;
 }
 
-bool valid_existing(const std::string& path, uint32_t n, uint32_t target, uint64_t dump_date) {
+bool valid_existing(const std::string& path, uint32_t n, uint32_t target,
+                    uint32_t target_page_id, uint64_t dump_date) {
     WtdHeader h;
     if (!read_wtd_header(path, h)) return false;
     if (h.version != 1 || h.article_count != n || h.target_idx != target) return false;
+    if (h.target_page_id != target_page_id) return false;
     if (dump_date != 0 && h.dump_date != dump_date) return false;
-    struct stat st;
-    if (::stat(path.c_str(), &st) != 0) return false;
-    return (uint64_t)st.st_size == sizeof(WtdHeader) + h.compressed_size;
+    return true;
 }
 
 void write_target(const std::string& out_dir, const Graph& g, const Titles& titles,
                   const PageIds& pageids, uint32_t target, int level, uint64_t dump_date,
                   bool force, std::mutex& log_mutex, size_t done, size_t total) {
     std::string path = ending_path(out_dir, target);
-    if (!force && valid_existing(path, g.n, target, dump_date)) {
+    if (!force && valid_existing(path, g.n, target, pageids.ids[target], dump_date)) {
         std::lock_guard<std::mutex> lk(log_mutex);
         std::fprintf(stderr, "[skip %zu/%zu] %.*s\n", done, total, (int)titles.get(target).size(),
                      titles.get(target).data());
@@ -132,7 +133,7 @@ void write_target(const std::string& out_dir, const Graph& g, const Titles& titl
         std::remove(tmp.c_str());
         die("write failed: " + tmp);
     }
-    std::fclose(f);
+    close_checked(f, path);
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {
         std::remove(tmp.c_str());
         die("rename failed: " + path + ": " + std::strerror(errno));
@@ -140,25 +141,30 @@ void write_target(const std::string& out_dir, const Graph& g, const Titles& titl
 
     // Per-ending metadata, also atomically replaced.
     std::string jpath = path.substr(0, path.size() - 4) + ".json";
-    std::string jtmp = jpath + ".tmp." + std::to_string((long)getpid());
+    std::string jtmp = jpath + ".tmp." + std::to_string((long)getpid()) + "." +
+                       std::to_string((unsigned long long)tmp_seq);
     std::FILE* jf = std::fopen(jtmp.c_str(), "wb");
-    if (jf) {
-        std::string title = std::string(titles.get(target));
-        std::fprintf(jf,
-                     "{\"target_idx\":%u,\"page_id\":%u,\"title\":\"%s\","
-                     "\"max_distance\":%u,\"reachable\":%u,\"unreachable\":%u,"
-                     "\"counts\":[",
-                     target, pageids.ids[target], json_escape(title).c_str(), (unsigned)maxd,
-                     (unsigned)(g.n - counts[UNREACHABLE]), (unsigned)counts[UNREACHABLE]);
-        for (unsigned d = 0; d <= maxd; ++d)
-            std::fprintf(jf, "%s%u", d ? "," : "", counts[d]);
-        std::fprintf(jf,
-                     "],\"dump_date\":%llu,\"bfs_ms\":%llu,\"file_bytes\":%llu,"
-                     "\"generated_utc\":\"%s\"}\n",
-                     (unsigned long long)dump_date, (unsigned long long)bfs_ms,
-                     (unsigned long long)(sizeof(h) + csize), utc_now().c_str());
-        std::fclose(jf);
-        std::rename(jtmp.c_str(), jpath.c_str());
+    if (!jf) die("cannot create " + jtmp + ": " + std::strerror(errno));
+    std::string title = std::string(titles.get(target));
+    bool jok = std::fprintf(jf,
+                            "{\"target_idx\":%u,\"page_id\":%u,\"title\":\"%s\","
+                            "\"max_distance\":%u,\"reachable\":%u,\"unreachable\":%u,"
+                            "\"counts\":[",
+                            target, pageids.ids[target], json_escape(title).c_str(),
+                            (unsigned)maxd, (unsigned)(g.n - counts[UNREACHABLE]),
+                            (unsigned)counts[UNREACHABLE]) >= 0;
+    for (unsigned d = 0; jok && d <= maxd; ++d)
+        jok = std::fprintf(jf, "%s%u", d ? "," : "", counts[d]) >= 0;
+    if (jok)
+        jok = std::fprintf(jf,
+                           "],\"dump_date\":%llu,\"bfs_ms\":%llu,\"file_bytes\":%llu,"
+                           "\"generated_utc\":\"%s\"}\n",
+                           (unsigned long long)dump_date, (unsigned long long)bfs_ms,
+                           (unsigned long long)(sizeof(h) + csize), utc_now().c_str()) >= 0;
+    if (std::fclose(jf) != 0) jok = false;
+    if (!jok || std::rename(jtmp.c_str(), jpath.c_str()) != 0) {
+        std::remove(jtmp.c_str());
+        die("write failed: " + jpath + ": " + std::strerror(errno));
     }
 
     {
@@ -190,17 +196,18 @@ int cmd_gen(int argc, char** argv) {
         if (a == "--graph" && i + 1 < argc) graph_dir = argv[++i];
         else if (a == "--out" && i + 1 < argc) out_dir = argv[++i];
         else if (a == "--endings" && i + 1 < argc) endings_file = argv[++i];
-        else if (a == "--threads" && i + 1 < argc) threads = std::atoi(argv[++i]);
-        else if (a == "--level" && i + 1 < argc) level = std::atoi(argv[++i]);
-        else if (a == "--limit" && i + 1 < argc) limit = (size_t)std::strtoull(argv[++i], nullptr, 10);
-        else if (a == "--start" && i + 1 < argc) start = (size_t)std::strtoull(argv[++i], nullptr, 10);
-        else if (a == "--date" && i + 1 < argc) dump_date = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--threads" && i + 1 < argc) threads = parse_int_arg("--threads", argv[++i]);
+        else if (a == "--level" && i + 1 < argc) level = parse_int_arg("--level", argv[++i]);
+        else if (a == "--limit" && i + 1 < argc) limit = parse_size_arg("--limit", argv[++i]);
+        else if (a == "--start" && i + 1 < argc) start = parse_size_arg("--start", argv[++i]);
+        else if (a == "--date" && i + 1 < argc) dump_date = parse_u64_arg("--date", argv[++i]);
         else if (a == "--force") force = true;
         else if (a == "--dry-run") dry_run = true;
         else die("unknown gen option: " + a);
     }
     if (endings_file.empty()) die("gen requires --endings FILE");
     if (threads < 1) threads = 1;
+    if (level < 1 || level > 22) die("gen --level must be between 1 and 22");
 
     Graph g;
     g.open(graph_dir, /*need_forward=*/false);
@@ -237,7 +244,7 @@ int cmd_gen(int argc, char** argv) {
     std::fprintf(stderr, "resolved %zu unique endings\n", targets.size());
     if (start > targets.size()) start = targets.size();
     size_t end = targets.size();
-    if (limit && start + limit < end) end = start + limit;
+    if (limit && limit < end - start) end = start + limit;
 
     if (dry_run) {
         for (size_t i = start; i < end; ++i)

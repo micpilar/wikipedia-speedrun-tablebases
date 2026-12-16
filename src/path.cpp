@@ -20,29 +20,31 @@ namespace {
 uint32_t resolve_title(std::string_view name, const Titles& titles, const AllTitles& all) {
     std::string s = trim(name);
     if (s.empty()) return NONE;
+    auto valid = [&](uint32_t idx) { return idx != NONE && idx < titles.n; };
     uint32_t idx = all.find(s);
-    if (idx != NONE) return idx;
+    if (valid(idx)) return idx;
     std::string n = s;
     normalize_title(n);
     idx = all.find(n);
-    if (idx != NONE) return idx;
+    if (valid(idx)) return idx;
     idx = titles.find(s);
-    if (idx != NONE) return idx;
-    return titles.find(n);
+    if (valid(idx)) return idx;
+    idx = titles.find(n);
+    return valid(idx) ? idx : NONE;
 }
 
 struct Search {
     const Graph& g;
-    std::vector<uint8_t> df, db;
-    std::vector<int32_t> pf, pb;
+    std::vector<uint32_t> df, db;
+    std::vector<uint32_t> pf, pb;
     std::vector<uint32_t> ff, fb, nf, nb;
     uint32_t visited_f = 0, visited_b = 0;
-    int distance = INT_MAX;
+    uint64_t distance = UINT64_MAX;
     uint32_t meet = NONE;
 
     explicit Search(const Graph& graph)
-        : g(graph), df(graph.n, UNREACHABLE), db(graph.n, UNREACHABLE),
-          pf(graph.n, -1), pb(graph.n, -1) {}
+        : g(graph), df(graph.n, NONE), db(graph.n, NONE),
+          pf(graph.n, NONE), pb(graph.n, NONE) {}
 
     void run(uint32_t start, uint32_t end) {
         if (start == end) {
@@ -51,32 +53,30 @@ struct Search {
             return;
         }
         df[start] = 0;
-        pf[start] = -1;
         db[end] = 0;
-        pb[end] = -1;
         ff.push_back(start);
         fb.push_back(end);
         visited_f = visited_b = 1;
-        int depf = 0, depb = 0;
+        uint32_t depf = 0, depb = 0;
 
         // Each side is expanded one full layer at a time.  The first node
         // reached by both searches proves the shortest distance: any shorter
         // path would have a node that both sides already visited.
         while (!ff.empty() && !fb.empty()) {
-            bool forward = ff.size() <= fb.size();
+            bool forward = ff.size() < fb.size() ||
+                           (ff.size() == fb.size() && depf <= depb);
             if (forward) {
-                if (depf + 1 >= UNREACHABLE) break;
                 nf.clear();
                 for (uint32_t u : ff) {
                     for (uint32_t i = g.foff[u]; i < g.foff[u + 1]; ++i) {
                         uint32_t v = g.fedge[i];
-                        if (df[v] != UNREACHABLE) continue;
-                        df[v] = (uint8_t)(depf + 1);
-                        pf[v] = (int32_t)u;
+                        if (df[v] != NONE) continue;
+                        df[v] = depf + 1;
+                        pf[v] = u;
                         nf.push_back(v);
                         ++visited_f;
-                        if (db[v] != UNREACHABLE) {
-                            distance = (int)df[v] + (int)db[v];
+                        if (db[v] != NONE) {
+                            distance = (uint64_t)df[v] + (uint64_t)db[v];
                             meet = v;
                             goto done;
                         }
@@ -85,18 +85,17 @@ struct Search {
                 ff.swap(nf);
                 ++depf;
             } else {
-                if (depb + 1 >= UNREACHABLE) break;
                 nb.clear();
                 for (uint32_t u : fb) {
                     for (uint32_t i = g.roff[u]; i < g.roff[u + 1]; ++i) {
                         uint32_t v = g.redge[i];
-                        if (db[v] != UNREACHABLE) continue;
-                        db[v] = (uint8_t)(depb + 1);
-                        pb[v] = (int32_t)u;
+                        if (db[v] != NONE) continue;
+                        db[v] = depb + 1;
+                        pb[v] = u;
                         nb.push_back(v);
                         ++visited_b;
-                        if (df[v] != UNREACHABLE) {
-                            distance = (int)df[v] + (int)db[v];
+                        if (df[v] != NONE) {
+                            distance = (uint64_t)df[v] + (uint64_t)db[v];
                             meet = v;
                             goto done;
                         }
@@ -111,10 +110,10 @@ struct Search {
 
     std::vector<uint32_t> path() const {
         std::vector<uint32_t> out;
-        if (distance == INT_MAX) return out;
-        for (uint32_t u = meet; u != NONE; u = (uint32_t)pf[u]) out.push_back(u);
+        if (distance == UINT64_MAX) return out;
+        for (uint32_t u = meet; u != NONE; u = pf[u]) out.push_back(u);
         std::reverse(out.begin(), out.end());
-        for (uint32_t u = (uint32_t)pb[meet]; u != NONE; u = (uint32_t)pb[u]) out.push_back(u);
+        for (uint32_t u = pb[meet]; u != NONE; u = pb[u]) out.push_back(u);
         return out;
     }
 };
@@ -156,7 +155,7 @@ int cmd_path(int argc, char** argv) {
     uint64_t elapsed = now_ms() - t0;
     std::vector<uint32_t> path = s.path();
 
-    if (s.distance == INT_MAX) {
+    if (s.distance == UINT64_MAX) {
         std::printf("no path from %.*s to %.*s\n", (int)titles.get(start).size(),
                     titles.get(start).data(), (int)titles.get(end).size(), titles.get(end).data());
         std::fprintf(stderr, "bidirectional BFS: %u forward + %u backward nodes, %llu ms\n",
@@ -164,14 +163,14 @@ int cmd_path(int argc, char** argv) {
         return 0;
     }
     if (tsv) {
-        std::printf("%d", s.distance);
+        std::printf("%llu", (unsigned long long)s.distance);
         for (uint32_t u : path)
             std::printf("\t%.*s", (int)titles.get(u).size(), titles.get(u).data());
         std::printf("\n");
     } else {
-        std::printf("path from %.*s to %.*s: %d clicks\n", (int)titles.get(start).size(),
+        std::printf("path from %.*s to %.*s: %llu clicks\n", (int)titles.get(start).size(),
                     titles.get(start).data(), (int)titles.get(end).size(), titles.get(end).data(),
-                    s.distance);
+                    (unsigned long long)s.distance);
         for (size_t i = 0; i < path.size(); ++i)
             std::printf("%3zu  %.*s\n", i, (int)titles.get(path[i]).size(),
                         titles.get(path[i]).data());

@@ -91,6 +91,12 @@ if [[ "$VERIFY_ONLY" == 0 ]] && ! command -v rsync >/dev/null 2>&1; then
   exit 1
 fi
 
+BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
+if [[ -z "$BRANCH" ]]; then
+  BRANCH="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##' || true)"
+fi
+BRANCH="${BRANCH:-main}"
+
 echo "repo:    $REPO"
 echo "space:   $SPACE"
 echo "pages:   $PAGES"
@@ -100,10 +106,10 @@ echo
 
 if [[ "$DRY" == 1 ]]; then
   echo "== plan =="
-  echo "1. rsync web/ -> docs/ (markdown docs stay in docs/)"
-  echo "2. node --check web/app.js; py_compile the on-demand scripts; bash -n the service script"
-  echo "3. git add the app, semantic pair pool, on-demand scripts, workflow, README and cards"
-  [[ "$PUSH" == 1 ]] && echo "4. git commit and git push origin $(git branch --show-current)"
+  echo "1. rsync web/ -> docs/ (markdown docs and .nojekyll stay in docs/)"
+  echo "2. node --check web/*.js; py_compile the scripts; bash -n the shell scripts; YAML check"
+  echo "3. git add the app, sources, semantic pair pool, on-demand scripts, workflow, README and cards"
+  [[ "$PUSH" == 1 ]] && echo "4. git commit and git push origin $BRANCH"
   [[ "$SPACE_UP" == 1 ]] && echo "5. hf upload web/ -> space:$SPACE ."
   [[ "$CARDS" == 1 ]] && echo "6. hf upload cards/dataset-README.md -> dataset:README.md"
   [[ "$CARDS" == 1 && "$SPACE_UP" == 1 ]] && echo "7. hf upload cards/space-README.md -> space:README.md"
@@ -115,14 +121,16 @@ fi
 
 if [[ "$VERIFY_ONLY" == 0 ]]; then
   echo "== checks =="
-  node --check web/app.js
+  node --check web/app.js web/table-worker.js
   python3 -m py_compile \
     scripts/make_shared_pool.py \
+    scripts/make_site_data.py \
     scripts/ondemand_index.py \
     scripts/ondemand_publish.py \
     scripts/ondemand_queue.py \
     scripts/ondemand_worker.py
-  bash -n scripts/ondemand_service.sh
+  bash -n scripts/download.sh scripts/download_langlinks.sh \
+    scripts/ondemand_service.sh scripts/publish_app.sh
   python3 - <<'PY'
 try:
     import yaml
@@ -136,7 +144,7 @@ PY
   echo
 
   echo "== web -> docs =="
-  rsync -a --exclude='*.md' web/ docs/
+  rsync -a --delete --exclude='*.md' --exclude='.nojekyll' web/ docs/
   for f in app.js index.html style.css table-worker.js; do
     diff -q "web/$f" "docs/$f" >/dev/null
   done
@@ -149,25 +157,29 @@ PY
     git add \
       .github/workflows/ondemand.yml \
       .gitignore \
+      Makefile \
       README.md \
       cards/dataset-README.md \
       cards/space-README.md \
       docs \
+      scripts/download.sh \
       scripts/download_langlinks.sh \
       scripts/make_shared_pool.py \
+      scripts/make_site_data.py \
       scripts/ondemand_index.py \
       scripts/ondemand_publish.py \
       scripts/ondemand_queue.py \
       scripts/ondemand_service.sh \
       scripts/ondemand_worker.py \
       scripts/publish_app.sh \
+      src \
       web
     if git diff --cached --quiet; then
       echo "nothing to commit"
     else
       git commit -m "$COMMIT_MESSAGE"
     fi
-    git push origin "HEAD:$(git branch --show-current)"
+    git push origin "HEAD:refs/heads/$BRANCH"
     echo
   else
     echo "== commit skipped (--no-push) =="

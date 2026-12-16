@@ -36,16 +36,17 @@ struct Probe {
 
     uint32_t resolve(std::string_view name) const {
         std::string s = trim(name);
+        auto valid = [&](uint32_t idx) { return idx != NONE && idx < titles.n; };
         uint32_t idx = all.find(s);
-        if (idx != NONE) return idx;
+        if (valid(idx)) return idx;
         std::string n = s;
         normalize_title(n);
         idx = all.find(n);
-        if (idx != NONE) return idx;
+        if (valid(idx)) return idx;
         idx = titles.find(s);
-        if (idx != NONE) return idx;
+        if (valid(idx)) return idx;
         idx = titles.find(n);
-        return idx;
+        return valid(idx) ? idx : NONE;
     }
 
     void print_info() const {
@@ -84,7 +85,13 @@ struct Probe {
                 std::fprintf(f, "%.*s\n", (int)titles.get(u).size(), titles.get(u).data());
             ++shown;
         }
-        if (f != stdout) std::fclose(f);
+        if (f != stdout) {
+            bool ok = !std::ferror(f);
+            if (std::fclose(f) != 0) ok = false;
+            if (!ok) die("write failed: " + out_path);
+        } else if (std::fflush(f) != 0) {
+            die("write failed: stdout");
+        }
         std::fprintf(stderr, "layer %u: %zu articles%s\n", layer, total,
                      (limit && total > shown) ? " (output truncated)" : "");
     }
@@ -111,6 +118,7 @@ struct Probe {
             cur = best;
             --d;
         }
+        if (cur != h.target_idx) die("inconsistent tablebase: path does not reach target");
         std::printf("path from %.*s to %.*s: %zu clicks\n", (int)titles.get(start).size(),
                     titles.get(start).data(), (int)titles.get(h.target_idx).size(),
                     titles.get(h.target_idx).data(), path.size() - 1);
@@ -119,7 +127,7 @@ struct Probe {
                         titles.get(path[i]).data());
     }
 
-    void print_random_start(unsigned min_dist) const {
+    void print_random_start(uint64_t min_dist) const {
         std::random_device rd;
         std::mt19937_64 rng(((uint64_t)rd() << 32) ^ rd() ^
                             (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count() ^
@@ -128,12 +136,12 @@ struct Probe {
         uint32_t chosen = NONE;
         for (uint32_t u = 0; u < g.n; ++u) {
             if (u == h.target_idx) continue;
-            if (dist[u] == UNREACHABLE || dist[u] < min_dist) continue;
+            if (dist[u] == UNREACHABLE || (uint64_t)dist[u] < min_dist) continue;
             ++seen;
             if (rng() % seen == 0) chosen = u;
         }
         if (chosen == NONE) {
-            std::printf("no article with distance >= %u\n", min_dist);
+            std::printf("no article with distance >= %llu\n", (unsigned long long)min_dist);
             return;
         }
         std::printf("%.*s\tdistance=%u\n", (int)titles.get(chosen).size(),
@@ -166,22 +174,35 @@ struct Probe {
                         break;
                     }
                 }
-            } else if (du > 0) {
-                bool found = false;
-                for (uint32_t i = g.foff[u]; i < g.foff[u + 1]; ++i) {
-                    uint8_t dv = dist[g.fedge[i]];
-                    if (dv == (uint8_t)(du - 1)) found = true;
-                    if (dv != UNREACHABLE && dv < (uint8_t)(du - 1)) {
-                        std::printf("FAIL: node %u dist %u links to closer node %u dist %u\n", u,
-                                    du, g.fedge[i], dv);
-                        ++bad;
-                        break;
-                    }
-                }
-                if (!found && bad < 10) {
-                    std::printf("FAIL: node %u dist %u has no decreasing edge\n", u, du);
+                continue;
+            }
+            if (du == 0) {
+                if (u != h.target_idx) {
+                    std::printf("FAIL: non-target node %u has distance 0\n", u);
                     ++bad;
                 }
+                continue;
+            }
+            // A node at distance du must have an edge to distance du - 1 and
+            // must not link to any reachable node closer than that.
+            bool found = false;
+            bool closer = false;
+            for (uint32_t i = g.foff[u]; i < g.foff[u + 1]; ++i) {
+                uint32_t v = g.fedge[i];
+                uint8_t dv = dist[v];
+                if (dv == UNREACHABLE) continue;
+                if (dv < (uint8_t)(du - 1)) {
+                    std::printf("FAIL: node %u dist %u links to closer node %u dist %u\n", u,
+                                du, v, dv);
+                    ++bad;
+                    closer = true;
+                    break;
+                }
+                if (dv == (uint8_t)(du - 1)) found = true;
+            }
+            if (!found && !closer && bad < 10) {
+                std::printf("FAIL: node %u dist %u has no decreasing edge\n", u, du);
+                ++bad;
             }
         }
         if (bad) ok = false;
@@ -204,7 +225,7 @@ int cmd_links(int argc, char** argv) {
         else if (a == "--endings" && i + 1 < argc) endings_dir = argv[++i];
         else if (a == "--title" && i + 1 < argc) title_name = argv[++i];
         else if (a == "--end" && i + 1 < argc) end_name = argv[++i];
-        else if (a == "--limit" && i + 1 < argc) limit = (size_t)std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--limit" && i + 1 < argc) limit = parse_size_arg("--limit", argv[++i]);
         else if (a == "--tsv") tsv = true;
         else die("unknown links option: " + a);
     }
@@ -252,7 +273,7 @@ int cmd_probe(int argc, char** argv) {
     std::string end_name, start_name, out_path;
     int layer = -1;
     size_t limit = 100;
-    unsigned min_dist = 2;
+    uint64_t min_dist = 2;
     bool counts = false, info = false, random_start = false, do_check = false, tsv = false;
     bool have_limit = false;
 
@@ -263,12 +284,15 @@ int cmd_probe(int argc, char** argv) {
         else if (a == "--end" && i + 1 < argc) end_name = argv[++i];
         else if (a == "--start" && i + 1 < argc) start_name = argv[++i];
         else if (a == "--out" && i + 1 < argc) out_path = argv[++i];
-        else if (a == "--layer" && i + 1 < argc) layer = std::atoi(argv[++i]);
-        else if (a == "--limit" && i + 1 < argc) {
-            limit = (size_t)std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--layer" && i + 1 < argc) {
+            layer = parse_int_arg("--layer", argv[++i]);
+            if (layer < 0) die("--layer must be non-negative");
+        } else if (a == "--limit" && i + 1 < argc) {
+            limit = parse_size_arg("--limit", argv[++i]);
             have_limit = true;
-        } else if (a == "--min-dist" && i + 1 < argc) min_dist = (unsigned)std::strtoul(argv[++i], nullptr, 10);
-        else if (a == "--counts") counts = true;
+        } else if (a == "--min-dist" && i + 1 < argc) {
+            min_dist = parse_u64_arg("--min-dist", argv[++i]);
+        } else if (a == "--counts") counts = true;
         else if (a == "--info") info = true;
         else if (a == "--random-start") random_start = true;
         else if (a == "--check") do_check = true;
