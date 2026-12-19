@@ -194,11 +194,14 @@ snapshot date:
 - Polish: `graph-rev-pl-<date>-v2`
 
 On a cache miss it downloads `meta.txt`, `all_titles.bin`, `titles.bin`,
-`pageids.bin`, and `reverse.bin` from that wiki's Hugging Face graph directory,
-checks the article count against the wiki manifest, builds `wtb`, and then runs
-the same `ondemand_worker.py --drain --wiki <wiki>` loop.  A stale per-wiki
-claim (or legacy `ondemand-processing` label) older than 15 minutes can be
-taken over, so a crashed worker does not strand an issue.
+`pageids.bin`, and `reverse.bin` from that wiki's Hugging Face graph directory
+using parallel HTTP range requests (`scripts/download_graph.py`), checks the
+article count against the wiki manifest, builds `wtb`, and then runs the same
+`ondemand_worker.py --drain --wiki <wiki>` loop.  The compiled `wtb` binary is
+also cached by source hash, so later fallback runs skip the dependency install
+and build.  A stale per-wiki claim (or legacy `ondemand-processing` label)
+older than 15 minutes can be taken over, so a crashed worker does not strand an
+issue.
 
 If a worker is stopped cleanly, `./ondemand stop` writes an `offline` heartbeat
 for both wikis immediately, so the next issue triggers the fallback without

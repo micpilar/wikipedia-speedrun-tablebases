@@ -123,6 +123,7 @@ if [[ "$VERIFY_ONLY" == 0 ]]; then
   echo "== checks =="
   node --check web/app.js web/table-worker.js
   python3 -m py_compile \
+    scripts/download_graph.py \
     scripts/make_shared_pool.py \
     scripts/make_site_data.py \
     scripts/ondemand_index.py \
@@ -163,6 +164,7 @@ PY
       cards/space-README.md \
       docs \
       scripts/download.sh \
+      scripts/download_graph.py \
       scripts/download_langlinks.sh \
       scripts/make_shared_pool.py \
       scripts/make_site_data.py \

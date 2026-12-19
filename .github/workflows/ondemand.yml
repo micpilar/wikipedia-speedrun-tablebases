@@ -142,9 +142,29 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.decide.outputs.run == 'true'
 
+      - name: Check local worker
+        id: worker
+        if: steps.decide.outputs.run == 'true'
+        env:
+          WIKI: ${{ steps.decide.outputs.wiki }}
+          WORKER_EN: ${{ vars.ONDEMAND_WORKER }}
+          WORKER_PL: ${{ vars.ONDEMAND_WORKER_PL }}
+          WTB_FORCE_FALLBACK: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          if [ "$WIKI" = "pl" ]; then
+            export WTB_WORKER_JSON_PL="$WORKER_PL"
+          else
+            export WTB_WORKER_JSON="$WORKER_EN"
+          fi
+          CHECK=$(python3 scripts/ondemand_worker.py --check-worker --wiki "$WIKI")
+          printf '%s\n' "$CHECK"
+          ALIVE=$(printf '%s\n' "$CHECK" | sed -n 's/^alive=//p' | head -1)
+          echo "alive=$ALIVE" >> "$GITHUB_OUTPUT"
+
       - name: Read snapshot date
         id: snapshot
-        if: steps.decide.outputs.run == 'true'
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'
         env:
           WIKI: ${{ steps.decide.outputs.wiki }}
         run: |
@@ -168,25 +188,54 @@ jobs:
           echo "graph_dir=$GRAPH_DIR" >> "$GITHUB_OUTPUT"
           echo "graph_base=$GRAPH_BASE" >> "$GITHUB_OUTPUT"
 
-      - name: Check local worker
-        id: worker
-        if: steps.decide.outputs.run == 'true'
-        env:
-          WIKI: ${{ steps.decide.outputs.wiki }}
-          WORKER_EN: ${{ vars.ONDEMAND_WORKER }}
-          WORKER_PL: ${{ vars.ONDEMAND_WORKER_PL }}
-          WTB_FORCE_FALLBACK: ${{ github.event_name == 'workflow_dispatch' }}
+      - name: Restore wtb binary cache
+        id: wtb-cache
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: wtb
+          key: wtb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'src/**') }}-v1
+
+      - name: Install C++ build dependencies
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true' && steps.wtb-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          if [ "$WIKI" = "pl" ]; then
-            export WTB_WORKER_JSON_PL="$WORKER_PL"
-          else
-            export WTB_WORKER_JSON="$WORKER_EN"
+          missing=()
+          for pkg in libzstd-dev zlib1g-dev libomp-dev; do
+            if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+              missing+=("$pkg")
+            fi
+          done
+          if ((${#missing[@]})); then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
           fi
-          CHECK=$(python3 scripts/ondemand_worker.py --check-worker --wiki "$WIKI")
-          printf '%s\n' "$CHECK"
-          ALIVE=$(printf '%s\n' "$CHECK" | sed -n 's/^alive=//p' | head -1)
-          echo "alive=$ALIVE" >> "$GITHUB_OUTPUT"
+
+      - name: Build wtb
+        id: build
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true' && steps.wtb-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # Keep the cached binary portable across runner CPU generations:
+          # tune for the current CPU without -march=native ISA extensions.
+          make -j"$(nproc)" \
+            CXXFLAGS="-O3 -DNDEBUG -mtune=native -std=c++20 -Wall -Wextra -Wno-unused-parameter -pipe"
+          test -x ./wtb
+
+      - name: Save wtb binary cache
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true' && steps.wtb-cache.outputs.cache-hit != 'true' && steps.build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: wtb
+          key: wtb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile', 'src/**') }}-v1
+
+      - name: Install Python dependencies
+        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'
+        run: |
+          set -euo pipefail
+          if ! python3 -c 'from huggingface_hub.errors import EntryNotFoundError; from huggingface_hub import HfApi, CommitOperationAdd' 2>/dev/null; then
+            python3 -m pip install --disable-pip-version-check --no-input --upgrade huggingface_hub
+          fi
 
       - name: Restore reverse-only graph cache
         id: graph-cache
@@ -197,6 +246,7 @@ jobs:
           key: graph-rev-${{ steps.decide.outputs.wiki }}-${{ steps.snapshot.outputs.dump_date }}-v2
 
       - name: Download reverse-only graph
+        id: download-graph
         if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
         env:
           GRAPH_DIR: ${{ steps.snapshot.outputs.graph_dir }}
@@ -205,11 +255,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$GRAPH_DIR"
-          printf '%s\n' meta.txt all_titles.bin titles.bin pageids.bin reverse.bin |
-            xargs -P 3 -I{} sh -c '
-              echo "downloading graph/$1"
-              curl -fL --retry 5 --retry-delay 3 -o "$GRAPH_DIR/$1" "$GRAPH_BASE/$1"
-            ' _ {}
+          python3 scripts/download_graph.py --base "$GRAPH_BASE" --out "$GRAPH_DIR"
           test -s "$GRAPH_DIR/meta.txt"
           test -s "$GRAPH_DIR/reverse.bin"
           ACTUAL=$(awk '$1 == "articles" {print $2}' "$GRAPH_DIR/meta.txt")
@@ -218,22 +264,11 @@ jobs:
           test "$ACTUAL" = "$EXPECTED"
 
       - name: Save reverse-only graph cache
-        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true' && steps.graph-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true' && steps.graph-cache.outputs.cache-hit != 'true' && steps.download-graph.outcome == 'success' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.snapshot.outputs.graph_dir }}
           key: graph-rev-${{ steps.decide.outputs.wiki }}-${{ steps.snapshot.outputs.dump_date }}-v2
-
-      - name: Install build dependencies
-        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libzstd-dev zlib1g-dev libomp-dev
-          python3 -m pip install --upgrade huggingface_hub
-
-      - name: Build wtb
-        if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'
-        run: make -j"$(nproc)"
 
       - name: Process queue
         if: steps.decide.outputs.run == 'true' && steps.worker.outputs.alive != 'true'

@@ -365,7 +365,36 @@ def ensure_labels(repo: str) -> None:
                 ),
             ]
         )
+    # One list call instead of trying to create all nine labels on every
+    # Actions drain (each existing-label create is a wasted API round trip).
+    existing: set[str] = set()
+    try:
+        proc = subprocess.run(
+            [
+                "gh",
+                "label",
+                "list",
+                "--repo",
+                repo,
+                "--limit",
+                "1000",
+                "--json",
+                "name",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        existing = {
+            str(item.get("name", ""))
+            for item in json.loads(proc.stdout or "[]")
+        }
+    except Exception:
+        # If listing fails, fall back to attempting every create.
+        existing = set()
     for name, color, description in labels:
+        if name in existing:
+            continue
         subprocess.run(
             [
                 "gh",

@@ -340,8 +340,9 @@ Polish, mostly upload time. Each worker publishes its own heartbeat
 minutes, the matrixed [`ondemand`](.github/workflows/ondemand.yml) workflow takes
 over on GitHub Actions for that wiki; a combined issue triggers both wiki jobs,
 and scheduled runs count it for both wikis. The fallback restores a
-**reverse-only** graph cache keyed by wiki (3.5 GB English) and drains the queue;
-it is slower because it must restore the graph and build `wtb` first.
+**reverse-only** graph cache keyed by wiki (3.5 GB English) and a cached `wtb`
+binary, downloads the graph with parallel range requests on a cache miss, and
+drains the queue.
 
 The workers are systemd user services with a small control script:
 
