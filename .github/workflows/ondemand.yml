@@ -97,8 +97,10 @@ jobs:
           elif [ "$EVENT" = "workflow_dispatch" ]; then
             [ "$INPUT_WIKI" = "$WIKI" ] || RUN=false
           else
+            # Use `python3 -c` instead of `python3 - <<PY`: the script must not
+            # consume stdin, because stdin is the JSON from `gh issue list`.
             COUNT=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 \
-              --json title,body,labels | python3 - "$WIKI" <<'PY'
+              --json title,body,labels | python3 -c '
           import json
           import re
           import sys
@@ -129,8 +131,8 @@ jobs:
               if wanted in wikis:
                   count += 1
           print(count)
-          PY
-          )
+          ' "$WIKI"
+            )
             [ "$COUNT" -gt 0 ] || RUN=false
           fi
           echo "wiki=$WIKI" >> "$GITHUB_OUTPUT"
